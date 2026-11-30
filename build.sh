@@ -100,6 +100,8 @@ fi
 
 mkdir -p "$CANDIDATE/Contents/MacOS" "$CANDIDATE/Contents/Resources"
 cp "$BUILD/$APP_NAME" "$CANDIDATE/Contents/MacOS/$APP_NAME"
+# Strip local symbols from the installed copy before signing; retain the original build for diagnostics.
+strip -x "$CANDIDATE/Contents/MacOS/$APP_NAME"
 cp Resources/Info.plist "$CANDIDATE/Contents/Info.plist"
 cp Resources/AppIcon.icns "$CANDIDATE/Contents/Resources/AppIcon.icns"
 BUILD_REV="unknown"; BUILD_COUNT=0; BUILD_DIRTY=""

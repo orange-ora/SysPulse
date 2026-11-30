@@ -32,7 +32,7 @@ final class Preferences: ObservableObject {
         static let refreshInterval = 2.0
         static let menuBarLayout = MenuBarLayout.auto
         static let menuBarEffect = MenuBarEffect.diffuse
-        static let panelTransparency = 0.71
+        static let panelTransparency = 0.89
     }
 
     enum Keys {
@@ -55,7 +55,7 @@ final class Preferences: ObservableObject {
     @Published var showGPU: Bool { didSet { store(showGPU, Keys.showGPU) } }
     @Published var refreshInterval: Double { didSet { store(refreshInterval, Keys.refreshInterval) } }
 
-    /// 面板背景通透度，范围 0...1，默认 0.71；文字与读数不随该设置降低透明度。
+    /// 面板背景通透度，范围 0...1，默认 0.89；文字与读数不随该设置降低透明度。
     @Published var panelTransparency: Double {
         didSet {
             let normalized = Self.normalizedPanelTransparency(panelTransparency)
@@ -130,7 +130,7 @@ final class Preferences: ObservableObject {
         }
     }
 
-    /// 有限值限制到 0...1，已存的有效值保持原样；非有限值回退到默认 0.71。
+    /// 有限值限制到 0...1，已存的有效值保持原样；非有限值回退到默认 0.89。
     static func normalizedPanelTransparency(_ value: Double) -> Double {
         guard value.isFinite else { return DisplayDefaults.panelTransparency }
         return min(max(value, 0), 1.0)

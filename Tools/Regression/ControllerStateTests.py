@@ -51,7 +51,7 @@ pressure = block(monitors, 'enum MemoryPressure')
 (OUTPUT / 'MetricsSnapshot.swift').write_text('import Foundation\n' + pressure + '\n' + metrics + '\n')
 scaffold = (HERE / 'ControllerScaffold.swift.in').read_text()
 checks = (HERE / 'ControllerChecks.swift.in').read_text()
-glass_view = (block(controller, 'private final class StatusItemStarImageView: NSImageView') + '\n' +
+glass_view = (block(controller, 'private final class StatusItemFrameImageView: NSImageView') + '\n' +
               block(controller, 'private final class StatusItemGlassView: NSView'))
 glass_checks = (HERE / 'GlassHoverChecks.swift.in').read_text()
 (OUTPUT / 'ControllerUnderTest.swift').write_text(scaffold + '\n'.join(methods) + '\n' + checks + '\n}\n' + glass_view + '\n' + glass_checks)

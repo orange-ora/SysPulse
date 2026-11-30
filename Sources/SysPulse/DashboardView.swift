@@ -14,6 +14,7 @@ struct DashboardView: View {
     let usesWindowSurface: Bool
     let naturalSizeDidChange: ((CGSize) -> Void)?
     @ObservedObject private var login = LaunchAtLogin.shared
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @PanelState private var page: DashboardPage
@@ -48,18 +49,14 @@ struct DashboardView: View {
 
     private var snapshot: MetricsSnapshot { monitor.snapshot }
     private var palette: PanelPalette {
-        PanelPalette(transparency: reduceTransparency ? 0 :
-            Preferences.normalizedPanelTransparency(preferences.panelTransparency))
+        let hasLightBase = !reduceTransparency && PanelWhiteGlass.coverage(at: transparency) >= 0.28
+        return PanelPalette(transparency: reduceTransparency ? 0 : transparency,
+                            colorScheme: hasLightBase ? .light : colorScheme)
     }
 
     private var transparency: Double {
         Preferences.normalizedPanelTransparency(preferences.panelTransparency)
     }
-    private var frostAmount: Double {
-        pow(max(0, (0.45 - transparency) / 0.45), 2)
-    }
-    private var usesClearGlass: Bool { transparency >= 0.65 }
-
     var body: some View {
         Group {
             if usesWindowSurface {
@@ -75,12 +72,11 @@ struct DashboardView: View {
             } else if #available(macOS 26.0, *), !reduceTransparency {
                 content
                     .background {
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(.thickMaterial)
-                            .opacity(frostAmount * 0.85)
+                        PanelWhiteGlass(transparency: transparency)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     }
                     .glassEffect(
-                        usesClearGlass ? Glass.clear : Glass.regular,
+                        Glass.clear,
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                     )
             } else {
@@ -88,17 +84,17 @@ struct DashboardView: View {
                     .background {
                         PanelMaterial()
                             .overlay {
-                                palette.surface.opacity(reduceTransparency ? 1 :
-                                    0.22 * (1 - transparency))
+                                if reduceTransparency {
+                                    palette.surface
+                                } else {
+                                    PanelWhiteGlass(transparency: transparency)
+                                }
                             }
                             .allowsHitTesting(false)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         }
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: usesClearGlass)
         .task(id: detailAutoCollapseKey) { [detail = detailAutoCollapseKey] in
             await autoCollapseDetail(afterIdleFor: detail)
         }
@@ -113,7 +109,7 @@ struct DashboardView: View {
             if page == .overview {
                 overview.transition(.opacity)
             } else {
-                settings.modifier(PanelReadingPlate(palette: palette)).transition(.opacity)
+                settings.transition(.opacity)
             }
         }
         .padding(14)
@@ -129,7 +125,6 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
                 .padding(.horizontal, 6)
-                .modifier(PanelReadingPlate(palette: palette))
                 .modifier(PointerCardHover(cornerRadius: 12, borderTint: palette.accent,
                                            borderOpacity: 0.80, palette: palette, tracksSubcontrols: true))
             metricGrid
@@ -155,12 +150,11 @@ struct DashboardView: View {
     private var overviewTail: some View {
         VStack(alignment: .leading, spacing: 12) {
             deviceInformationPanel
-            metricToggles.modifier(PanelReadingPlate(palette: palette))
+            metricToggles
             separator
             footer
                 .padding(.horizontal, 4)
                 .padding(.vertical, 8)
-                .modifier(PanelReadingPlate(palette: palette))
                 .modifier(PointerCardHover(cornerRadius: 12, borderTint: palette.accent,
                                            borderOpacity: 0.80, palette: palette, tracksSubcontrols: true))
         }
@@ -174,11 +168,16 @@ struct DashboardView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.accent)
                         .frame(width: 18, height: 19)
+                    #if SYSPULSE_TEST_BUILD
+                    Text("SysPulse 性能测试版")
+                        .font(.system(size: 15, weight: .semibold))
+                    #else
                     Text("SysPulse")
                         .font(.system(size: 15, weight: .semibold))
+                    #endif
                 }
                 Text("系统运行 \(Format.uptime(snapshot.uptime)) · \(snapshot.processCount) 进程")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(palette.secondary)
                     .lineLimit(1)
@@ -188,7 +187,7 @@ struct DashboardView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             Button { detailMotion.cancel(); page = .settings } label: {
-                PanelHoverPlate(palette: palette, plate: palette.tile, circular: true) { hovered in
+                PanelHoverPlate(palette: palette, circular: true) { hovered in
                     Image(systemName: "gearshape")
                         .font(.system(size: 13, weight: .regular))
                         .rotationEffect(.degrees(hovered && !reduceMotion ? 45 : 0))
@@ -197,7 +196,6 @@ struct DashboardView: View {
                 }
             }
             .buttonStyle(PanelPressButtonStyle())
-            .foregroundStyle(palette.secondary)
             .help("显示与外观")
             .accessibilityLabel("打开显示与外观设置")
             .accessibilityIdentifier("panel.settings")
@@ -227,15 +225,15 @@ struct DashboardView: View {
                             detail: String, history: [Double]) -> some View {
         Button { toggleDetail(kind) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                tileHeading(kind.rawValue, icon: icon, color: palette.metricTint(kind))
+                tileHeading(kind.rawValue, icon: icon, kind: kind)
                 Text(fraction.map { Format.percent($0) } ?? "--")
-                    .font(.system(size: 28, weight: .medium))
+                    .font(.system(size: 28, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(palette.readingColor(kind, fraction: fraction,
                                                           memoryPressure: snapshot.memoryPressure))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(detail)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(palette.secondary)
                     .lineLimit(1)
@@ -262,13 +260,13 @@ struct DashboardView: View {
     private var networkTile: some View {
         Button { toggleDetail(.network) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                tileHeading("网络", icon: "arrow.up.arrow.down", color: palette.metricTint(.network))
+                tileHeading("网络", icon: "arrow.up.arrow.down", kind: .network)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.metricTint(.network))
                     Text(Format.speed(snapshot.downSpeed))
-                        .font(.system(size: 21, weight: .medium))
+                        .font(.system(size: 21, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(palette.readingPrimary)
                         .lineLimit(1)
@@ -279,7 +277,7 @@ struct DashboardView: View {
                     Image(systemName: "arrow.up")
                     Text(Format.speed(snapshot.upSpeed)).monospacedDigit()
                 }
-                .font(.system(size: 10.5))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.secondary)
                 .lineLimit(1)
                 Spacer(minLength: 0)
@@ -302,17 +300,17 @@ struct DashboardView: View {
         .accessibilityIdentifier("panel.metric.network")
     }
 
-    private func tileHeading(_ title: String, icon: String, color: Color) -> some View {
+    private func tileHeading(_ title: String, icon: String, kind: DashboardDetail) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 11.5, weight: .medium))
-            Text(title).font(.system(size: 12, weight: .medium))
+            Text(title).font(.system(size: 12, weight: .semibold))
         }
-        .foregroundStyle(color)
+        .foregroundStyle(palette.metricLabel(kind))
     }
 
     private func tileStyle(_ kind: DashboardDetail, selected: Bool) -> some ViewModifier {
         PanelGlassStyle(palette: palette, cornerRadius: 12,
-                          tint: palette.metricTint(kind), selected: selected)
+                        tint: palette.metricTint(kind), selected: selected, addsEdgeDepth: true)
     }
 
     private func setDetail(_ detail: DashboardDetail?) {
@@ -371,10 +369,10 @@ struct DashboardView: View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(kind.rawValue) 明细")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .semibold))
                     .contentTransition(.opacity)
                 Text(detailDescription(kind))
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11, weight: .medium))
                     .contentTransition(.opacity)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondary)
@@ -383,7 +381,7 @@ struct DashboardView: View {
             Spacer(minLength: 0)
             Button { setDetail(nil) } label: {
                 // 与设置齿轮、返回箭头同一套圆形控制；明细卡里的叉常显一层圆框，悬停再加亮。
-                PanelHoverPlate(palette: palette, plate: palette.tile, circular: true,
+                PanelHoverPlate(palette: palette, circular: true,
                                 restingOpacity: 1.0) { hovered in
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .medium))
@@ -393,7 +391,6 @@ struct DashboardView: View {
                 }
             }
             .buttonStyle(PanelPressButtonStyle())
-            .foregroundStyle(palette.secondary)
             .accessibilityLabel("收起明细")
         }
         .padding(10)
@@ -422,7 +419,7 @@ struct DashboardView: View {
     private var metricToggles: some View {
         HStack(spacing: 3) {
             Text("菜单栏")
-                .font(.system(size: 11))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.secondary)
                 .frame(width: 36, alignment: .leading)
             metricToggle("网速", key: "network", isOn: $preferences.showNetwork)
@@ -475,7 +472,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
                     Text("\(intervalTitle(preferences.refreshInterval))刷新 · \(layoutTitle(preferences.menuBarLayout))排版")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11, weight: .medium))
                 }
                 .contentShape(Rectangle())
             }
@@ -484,15 +481,14 @@ struct DashboardView: View {
             .accessibilityLabel("调整刷新频率和排版")
             Spacer(minLength: 8)
             Button { NSApp.terminate(nil) } label: {
-                PanelHoverPlate(palette: palette, plate: palette.warning.opacity(0.10)) { _ in
+                PanelHoverPlate(palette: palette) { _ in
                     Label("退出", systemImage: "power")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11, weight: .medium))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
                 }
             }
             .buttonStyle(PanelPressButtonStyle())
-            .foregroundStyle(palette.warning)
             .padding(.vertical, -3)
         }
     }
@@ -501,7 +497,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 7) {
                 Button { page = .overview } label: {
-                    PanelHoverPlate(palette: palette, plate: palette.tile, circular: true) { hovered in
+                    PanelHoverPlate(palette: palette, circular: true) { hovered in
                         // 只移动箭头绘制位置，圆框与标题行占位保持不变。
                         Image(systemName: "chevron.left")
                             .font(.system(size: 12, weight: .medium))
@@ -512,7 +508,6 @@ struct DashboardView: View {
                     }
                 }
                 .buttonStyle(PanelPressButtonStyle())
-                .foregroundStyle(palette.secondary)
                 .accessibilityLabel("返回指标面板")
                 .accessibilityIdentifier("panel.back")
                 Text("显示与外观").font(.system(size: 14, weight: .semibold))
@@ -540,44 +535,50 @@ struct DashboardView: View {
                         .contentTransition(.numericText(value: transparency))
                         .animation(reduceMotion ? nil : .smooth(duration: 0.2, extraBounce: 0), value: transparency)
                 }
-                .font(.system(size: 11))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.secondary)
                 PanelGlassSlider(value: $preferences.panelTransparency,
                                  valueText: "\(Int((transparency * 100).rounded()))%")
                     .disabled(reduceTransparency)
                 HStack {
-                    Text("厚磨砂")
+                    Text("柔白玻璃")
                     Spacer()
                     Text("清透玻璃")
                 }
-                .font(.system(size: 10.5))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.secondary)
-                Text(reduceTransparency ? "系统已开启减少透明度，面板使用实色背景。" : "从柔雾到透亮，读数保持清晰")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.secondary)
+                if reduceTransparency {
+                    Text("系统已开启减少透明度，面板使用实色背景。")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.secondary)
+                }
             }
             separator
             VStack(alignment: .leading, spacing: 7) {
-                Toggle("开机启动", isOn: Binding(get: { login.isEnabled }, set: { login.set($0) }))
+                Toggle(LaunchAtLogin.isSupported ? "开机启动" : "开机启动（测试版禁用）",
+                       isOn: Binding(get: { login.isEnabled }, set: { login.set($0) }))
                     .toggleStyle(PanelSwitchToggleStyle(palette: palette))
-                    .font(.system(size: 11))
+                    .font(.system(size: 11, weight: .medium))
+                    #if SYSPULSE_TEST_BUILD
+                    .disabled(true)
+                    #endif
                     .accessibilityIdentifier("panel.login")
                 if let message = login.errorMessage {
                     Text(message)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Button { preferences.resetDisplaySettings() } label: {
                 Text("恢复显示默认值")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
             }
             .buttonStyle(PointerCardButtonStyle(tint: palette.accent, palette: palette,
-                                               cornerRadius: 8, edgeLift: 3))
+                                               cornerRadius: 8, edgeLift: 3, addsEdgeDepth: false))
             .help("恢复显示项、刷新频率、排版、菜单栏效果和通透度；保留开机启动设置")
         }
     }
@@ -585,7 +586,7 @@ struct DashboardView: View {
     private func settingSection<Content: View>(_ title: String,
                                                @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.system(size: 11)).foregroundStyle(palette.secondary)
+            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.primary)
             content()
         }
     }
@@ -604,33 +605,50 @@ struct DashboardView: View {
     }
 }
 
-/// 中性清透磨砂；四项指标分别使用鲜亮的青绿、紫罗兰、琥珀金与湖蓝。
+/// 文字与告警颜色跟随面板外观。
 struct PanelPalette {
     let transparency: Double
-    var surface: Color { Color(red: 235 / 255, green: 238 / 255, blue: 240 / 255) }
-    var softWhite: Color { Color(red: 245 / 255, green: 247 / 255, blue: 249 / 255) }
-    var primary: Color { Color(red: 39 / 255, green: 43 / 255, blue: 49 / 255) }
+    var colorScheme: ColorScheme = .light
+    private var isDark: Bool { colorScheme == .dark }
+    var surface: Color { isDark ? Color(white: 0.13) : Color(red: 235 / 255, green: 238 / 255, blue: 240 / 255) }
+    var softWhite: Color { isDark ? Color(white: 0.18) : Color(red: 245 / 255, green: 247 / 255, blue: 249 / 255) }
+    var primary: Color { isDark ? Color(white: 0.97) : Color(red: 28 / 255, green: 31 / 255, blue: 36 / 255) }
     // 大读数用不带蓝灰偏色的实色；独立于标题、小字和通用提示配色。
-    var readingPrimary: Color { Color(white: 20 / 255) }
-    var readingWarning: Color { Color(red: 202 / 255, green: 130 / 255, blue: 0 / 255) }
-    var readingCritical: Color { Color(red: 217 / 255, green: 45 / 255, blue: 32 / 255) }
-    var secondary: Color { Color(red: 99 / 255, green: 105 / 255, blue: 114 / 255) }
-    var accent: Color { Color(red: 179 / 255, green: 128 / 255, blue: 67 / 255) }
-    var selectedText: Color { Color(red: 133 / 255, green: 83 / 255, blue: 33 / 255) }
-    var controlGreen: Color { Color(red: 55 / 255, green: 203 / 255, blue: 105 / 255) }
-    var controlGreenText: Color { Color(red: 29 / 255, green: 112 / 255, blue: 60 / 255) }
-    var warning: Color { Color(red: 165 / 255, green: 99 / 255, blue: 25 / 255) }
-    var critical: Color { Color(red: 181 / 255, green: 57 / 255, blue: 47 / 255) }
-    var readingPlate: Color { softWhite.opacity(0.10 * pow(transparency, 4)) }
-    var tile: Color { softWhite.opacity(0.12 + 0.10 * (1 - transparency)) }
-    var tileBorder: Color { Color(red: 99 / 255, green: 113 / 255, blue: 130 / 255).opacity(0.13) }
-    var divider: Color { selectedText.opacity(0.14) }
+    var readingPrimary: Color { Color(white: isDark ? 0.98 : 20 / 255) }
+    var readingWarning: Color { isDark ? Color(red: 1, green: 0.76, blue: 0.31) : Color(red: 150 / 255, green: 86 / 255, blue: 0) }
+    var readingCritical: Color { isDark ? Color(red: 1, green: 0.48, blue: 0.45) : Color(red: 181 / 255, green: 34 / 255, blue: 24 / 255) }
+    var secondary: Color { isDark ? Color(white: 0.92) : Color(red: 44 / 255, green: 48 / 255, blue: 54 / 255) }
+    var accent: Color { isDark ? Color(red: 0.47, green: 0.82, blue: 1) : Color(red: 0.04, green: 0.40, blue: 0.68) }
+    var controlGreen: Color { isDark ? Color(red: 0.44, green: 0.92, blue: 0.63) : Color(red: 55 / 255, green: 203 / 255, blue: 105 / 255) }
+    var controlGreenText: Color { isDark ? Color(red: 0.66, green: 0.99, blue: 0.76) : Color(red: 22 / 255, green: 83 / 255, blue: 46 / 255) }
+    var warning: Color { isDark ? readingWarning : Color(red: 165 / 255, green: 99 / 255, blue: 25 / 255) }
+    var critical: Color { isDark ? readingCritical : Color(red: 181 / 255, green: 57 / 255, blue: 47 / 255) }
+    var tileBorder: Color { isDark ? .white.opacity(0.16) : Color(red: 99 / 255, green: 113 / 255, blue: 130 / 255).opacity(0.13) }
+    var divider: Color { isDark ? .white.opacity(0.14) : Color(red: 0.08, green: 0.31, blue: 0.55).opacity(0.14) }
     func metricTint(_ kind: DashboardDetail) -> Color {
+        if isDark {
+            switch kind {
+            case .cpu: return Color(red: 0.43, green: 0.92, blue: 0.77)
+            case .gpu: return Color(red: 0.81, green: 0.66, blue: 1)
+            case .memory: return Color(red: 1, green: 0.79, blue: 0.40)
+            case .network: return Color(red: 0.46, green: 0.83, blue: 1)
+            }
+        }
         switch kind {
         case .cpu: return Color(red: 0 / 255, green: 163 / 255, blue: 119 / 255)
         case .gpu: return Color(red: 151 / 255, green: 78 / 255, blue: 235 / 255)
         case .memory: return Color(red: 218 / 255, green: 143 / 255, blue: 12 / 255)
         case .network: return Color(red: 0 / 255, green: 150 / 255, blue: 223 / 255)
+        }
+    }
+    // 图线和反光使用鲜亮的指标色，小标题单独配色以保证浅色玻璃上的对比。
+    func metricLabel(_ kind: DashboardDetail) -> Color {
+        if isDark { return metricTint(kind) }
+        switch kind {
+        case .cpu: return Color(red: 0, green: 105 / 255, blue: 78 / 255)
+        case .gpu: return Color(red: 107 / 255, green: 51 / 255, blue: 172 / 255)
+        case .memory: return Color(red: 129 / 255, green: 76 / 255, blue: 0)
+        case .network: return Color(red: 0, green: 93 / 255, blue: 145 / 255)
         }
     }
     func readingColor(_ kind: DashboardDetail, fraction: Double?, memoryPressure: MemoryPressure) -> Color {
@@ -654,32 +672,10 @@ struct PanelPalette {
     }
 }
 
-/// 整片的轻微支撑姿态：边缘始终笔直，不产生局部鼓起。
-/// 原生玻璃保持平面采样；前景、裁切和描边使用同一个正交投影。
-private enum PanelCardSupport {
-    static func transform(_ support: CGPoint, in size: CGSize) -> CGAffineTransform {
-        let pitch = Double(support.y) * .pi / 300 // 最大约 0.6°。
-        let yaw = Double(support.x) * .pi / 300
-        let a = CGFloat(cos(yaw))
-        let b = CGFloat(sin(pitch) * sin(yaw))
-        let d = CGFloat(cos(pitch))
-        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-        return CGAffineTransform(a: a, b: b, c: 0, d: d,
-                                 tx: center.x * (1 - a) + support.x * 0.4,
-                                 ty: center.y * (1 - d) - b * center.x + support.y * 0.4)
-    }
-}
-
 private struct PanelCardSurfaceShape: InsettableShape {
     var cornerRadius: CGFloat
-    var support = CGPoint.zero
     var reserve: CGFloat = 0
     var insetAmount: CGFloat = 0
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(support.x, support.y) }
-        set { support = CGPoint(x: newValue.first, y: newValue.second) }
-    }
 
     func inset(by amount: CGFloat) -> Self {
         var copy = self
@@ -692,11 +688,10 @@ private struct PanelCardSurfaceShape: InsettableShape {
         guard box.width > 0, box.height > 0 else { return Path() }
         return RoundedRectangle(cornerRadius: max(0, cornerRadius - insetAmount), style: .continuous)
             .path(in: box)
-            .applying(PanelCardSupport.transform(support, in: rect.size))
     }
 }
 
-/// 玻璃与其前景一起提交给系统，避免背景玻璃把同一控件的文字采入模糊层。
+/// 卡片大面保留弹窗透出的景物，厚度集中在轮廓内侧。
 struct PanelGlassStyle: ViewModifier {
     let palette: PanelPalette
     var cornerRadius: CGFloat = 12
@@ -704,26 +699,53 @@ struct PanelGlassStyle: ViewModifier {
     var selected = false
     var isControl = false
     var magnetic = false
-    var support = CGPoint.zero
-    var hoverCenter: UnitPoint? = nil
-    var hoverRadius: CGFloat = 120
     var emphasis: Double = 0
+    var addsEdgeDepth = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var shape: PanelCardSurfaceShape {
-        PanelCardSurfaceShape(cornerRadius: cornerRadius, support: support,
-                           reserve: magnetic ? 2 : 0)
+        PanelCardSurfaceShape(cornerRadius: cornerRadius, reserve: magnetic ? 2 : 0)
+    }
+
+    private var isDark: Bool { palette.colorScheme == .dark }
+    private var glassReflection: Color {
+        isDark ? Color(red: 0.43, green: 0.82, blue: 0.98) : Color(red: 0.20, green: 0.48, blue: 0.68)
+    }
+
+    private var cardSurface: Color {
+        // 静止时不在整块玻璃上铺白光；选中仍有一层很薄的指标色。
+        tint.opacity(selected ? 0.12 : 0.018 + 0.025 * (1 - palette.transparency))
+    }
+
+    private var innerReflection: LinearGradient {
+        LinearGradient(stops: [
+            .init(color: glassReflection.opacity(isDark ? 0.23 : 0.14), location: 0),
+            .init(color: .clear, location: 0.45),
+            .init(color: glassReflection.opacity(isDark ? 0.20 : 0.13), location: 1)
+        ], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    private var edgeDepth: Double {
+        guard addsEdgeDepth, !reduceTransparency else { return 0 }
+        // 两端保留原有切边，中间档在亮边下增加一条细的暗边。
+        let distance = (palette.transparency - 0.50) / 0.42
+        let weight = max(0, 1 - distance * distance)
+        return weight * weight
     }
 
     private var edgeStyle: AnyShapeStyle {
-        if let hoverCenter {
-            return AnyShapeStyle(RadialGradient(
-                colors: [tint.opacity(0.38), .white.opacity(0.32), palette.tileBorder],
-                center: hoverCenter, startRadius: 0, endRadius: hoverRadius))
+        if !isControl && !reduceTransparency {
+            return AnyShapeStyle(LinearGradient(stops: [
+                .init(color: glassReflection.opacity(isDark ? 0.70 : 0.54), location: 0),
+                .init(color: .white.opacity(isDark ? 0.27 : 0.56), location: 0.26),
+                .init(color: selected ? tint.opacity(0.65) : emphasis > 0 ? tint.opacity(emphasis) : palette.tileBorder, location: 0.57),
+                .init(color: glassReflection.opacity(isDark ? 0.50 : 0.44), location: 1)
+            ], startPoint: .topLeading, endPoint: .bottomTrailing))
         }
         return AnyShapeStyle(LinearGradient(
-            colors: [.white.opacity(0.80), selected ? tint.opacity(0.48) : emphasis > 0 ? tint.opacity(emphasis) : palette.tileBorder,
-                     .white.opacity(0.38)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            colors: [.white.opacity(isControl ? 0.60 : 0.30),
+                     selected ? tint.opacity(0.48) : emphasis > 0 ? tint.opacity(emphasis) : palette.tileBorder,
+                     .white.opacity(isControl ? 0.30 : 0.13)], startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 
     private var wash: Color {
@@ -734,20 +756,14 @@ struct PanelGlassStyle: ViewModifier {
         Group {
             if reduceTransparency {
                 content.background(shape.fill(palette.softWhite).overlay(shape.fill(wash)))
-            } else if #available(macOS 26.0, *) {
-                if magnetic {
-                    // 原生材质铺满预留区，再按同一刚性姿态裁切；只有一张可见的卡片。
-                    content
-                        .background(shape.fill(wash))
-                        .glassEffect(palette.transparency < 0.65 ? Glass.regular : Glass.clear,
-                                     in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                        .clipShape(shape)
-                } else {
-                    content
-                        .background(shape.fill(wash))
-                        .glassEffect(isControl || palette.transparency < 0.65 ? Glass.regular : Glass.clear,
-                                     in: shape)
+            } else if !isControl {
+                content.background {
+                    shape.fill(cardSurface).allowsHitTesting(false)
                 }
+            } else if #available(macOS 26.0, *) {
+                content
+                    .background(shape.fill(wash))
+                    .glassEffect(.clear, in: shape)
             } else {
                 content.background {
                     PanelMaterial()
@@ -759,10 +775,70 @@ struct PanelGlassStyle: ViewModifier {
             }
         }
         .overlay {
-            shape.strokeBorder(edgeStyle, lineWidth: selected ? 1 : 0.75)
+            ZStack {
+                if edgeDepth > 0 {
+                    shape.inset(by: 0.7).strokeBorder(LinearGradient(colors: [
+                        .black.opacity(0.18 * edgeDepth),
+                        .black.opacity(0.30 * edgeDepth)
+                    ], startPoint: .top, endPoint: .bottom), lineWidth: 1.0)
+                }
+                if !isControl && !reduceTransparency {
+                    shape.inset(by: 0.9).strokeBorder(innerReflection, lineWidth: 1.1)
+                }
+                shape.strokeBorder(edgeStyle, lineWidth: selected ? 1 : 0.75)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// 表面的淡反光和玻璃切边共用光标位置，亮线沿轮廓跟随。
+private struct PanelCardHighlight: ViewModifier, Animatable {
+    let shape: PanelCardSurfaceShape
+    let size: CGSize
+    let tint: Color
+    let isDark: Bool
+    let strength: Double
+    var pointer: CGPoint
+    let isHovered: Bool
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(pointer.x, pointer.y) }
+        set { pointer = CGPoint(x: newValue.first, y: newValue.second) }
+    }
+
+    private func reflection(_ color: Color, peak: Double, tail: Double = 0) -> RadialGradient {
+        let center = UnitPoint(x: (pointer.x + 1) * 0.5, y: (pointer.y + 1) * 0.5)
+        let radius = min(96, max(23, min(size.width, size.height) * 0.70))
+        return RadialGradient(stops: [
+            .init(color: color.opacity(strength * peak), location: 0),
+            .init(color: color.opacity(strength * peak * 0.78), location: 0.35),
+            .init(color: color.opacity(strength * (peak * 0.26 + tail)), location: 0.72),
+            .init(color: color.opacity(strength * tail), location: 1)
+        ], center: center, startRadius: 0, endRadius: radius)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                shape.fill(reflection(tint, peak: isDark ? 0.09 : 0.075))
+                    .opacity(isHovered ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .overlay {
+                ZStack {
+                    shape.inset(by: 0.9)
+                        .strokeBorder(reflection(tint, peak: isDark ? 0.53 : 0.65, tail: 0.09),
+                                      lineWidth: 1.35)
+                    shape.strokeBorder(reflection(.white, peak: isDark ? 0.95 : 0.82, tail: 0.07),
+                                       lineWidth: 0.85)
+                }
+                .opacity(isHovered ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-        }
+            }
     }
 }
 
@@ -782,17 +858,7 @@ private struct PanelGlassSurface: View {
     }
 }
 
-private struct PanelReadingPlate: ViewModifier {
-    let palette: PanelPalette
-    func body(content: Content) -> some View {
-        content.padding(6)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.readingPlate))
-            .padding(-6)
-    }
-}
-
-/// 整张卡片微幅撑起，轮廓保持笔直；外层命中区域固定。
-/// 原生材质保持平面采样，使用统一的刚性姿态，不做局部弯曲。
+/// 卡面、内容与反光一起偏转，外层命中区域固定。
 struct PointerCardHover: ViewModifier {
     var cornerRadius: CGFloat = 10
     var borderTint: Color = .white
@@ -801,6 +867,7 @@ struct PointerCardHover: ViewModifier {
     var selected = false
     var emphasis: Double = 0
     var edgeLift: Double = 3
+    var addsEdgeDepth = true
     // 内嵌按钮的卡片独立跟踪固定命中区域，视觉姿态仍使用共享玻璃实现。
     var tracksSubcontrols = false
     var isPressed = false
@@ -822,42 +889,18 @@ struct PointerCardHover: ViewModifier {
     }
 
     private func tilt(_ coordinate: CGFloat, span: CGFloat) -> Double {
-        guard palette == nil, !reduceMotion, !isPressed, span > 0 else { return 0 }
-        return atan2(Double(coordinate) * edgeLift * edgeAttraction, Double(span) * 0.5)
-    }
-
-    private var edgeSupport: CGPoint {
-        guard palette != nil, !reduceMotion, !isPressed else { return .zero }
-        let amount = min(1, edgeLift / 3) * edgeAttraction
-        return CGPoint(x: position.x * amount, y: position.y * amount)
+        guard isHovered, !reduceMotion, !isPressed, span > 0 else { return 0 }
+        let response = palette == nil ? edgeAttraction : 0.45 + 0.55 * edgeAttraction
+        return atan2(Double(coordinate) * edgeLift * response, Double(span) * 0.5)
     }
 
     private var reflectionShape: PanelCardSurfaceShape {
-        PanelCardSurfaceShape(cornerRadius: cornerRadius, support: edgeSupport,
-                           reserve: palette == nil ? 0 : 2)
-    }
-
-    @ViewBuilder
-    private func surface<V: View>(_ view: V) -> some View {
-        if let palette {
-            view.modifier(PanelGlassStyle(palette: palette, cornerRadius: cornerRadius,
-                                         tint: borderTint, selected: selected, magnetic: true,
-                                         support: edgeSupport, hoverCenter: isHovered ? highlightCenter : nil,
-                                         hoverRadius: max(1, max(cardSize.width, cardSize.height) * 0.65),
-                                         emphasis: emphasis))
-        } else {
-            view
-        }
-    }
-
-    private var highlightCenter: UnitPoint {
-        reduceMotion ? .center : UnitPoint(x: 0.5 + position.x * 0.5, y: 0.5 + position.y * 0.5)
+        PanelCardSurfaceShape(cornerRadius: cornerRadius, reserve: palette == nil ? 0 : 2)
     }
 
     private func updatePointer(_ point: CGPoint?) {
         guard let point else {
             isHovered = false
-            position = .zero
             return
         }
         guard cardSize.width > 0, cardSize.height > 0 else { return }
@@ -870,25 +913,7 @@ struct PointerCardHover: ViewModifier {
 
     func body(content: Content) -> some View {
         ZStack {
-            surface(content
-                .transformEffect(PanelCardSupport.transform(edgeSupport, in: cardSize))
-                .background {
-                    GeometryReader { geometry in
-                        reflectionShape
-                            .fill(RadialGradient(colors: [.white.opacity(0.32), .white.opacity(0.08), .clear],
-                                                 center: highlightCenter, startRadius: 0,
-                                                 endRadius: max(geometry.size.width * 0.42, geometry.size.height)))
-                            .opacity(isHovered ? 1 : 0)
-                    }
-                    .allowsHitTesting(false)
-                })
-                .overlay {
-                    if palette == nil {
-                        reflectionShape.strokeBorder(borderTint.opacity(borderOpacity), lineWidth: 0.75)
-                            .opacity(isHovered ? 1 : 0)
-                            .allowsHitTesting(false)
-                    }
-                }
+            hoverSurface(content)
                 .rotation3DEffect(.radians(tilt(position.y, span: cardSize.height)),
                                   axis: (x: 1, y: 0, z: 0), anchor: .center, perspective: 0.5)
                 .rotation3DEffect(.radians(tilt(-position.x, span: cardSize.width)),
@@ -897,7 +922,7 @@ struct PointerCardHover: ViewModifier {
                 .animation(reduceMotion ? nil :
                     .interactiveSpring(response: isHovered ? 0.20 : 0.24,
                                        dampingFraction: 1, blendDuration: 0), value: position)
-                .animation(.easeOut(duration: reduceMotion ? 0.10 : isHovered ? 0.12 : 0.18), value: isHovered)
+                .animation(.easeOut(duration: reduceMotion ? 0.10 : isHovered ? 0.19 : 0.22), value: isHovered)
                 .animation(reduceMotion ? .easeOut(duration: 0.08) :
                     .smooth(duration: isPressed ? 0.08 : 0.18, extraBounce: 0), value: isPressed)
         }
@@ -926,6 +951,28 @@ struct PointerCardHover: ViewModifier {
         .onDisappear {
             isHovered = false
             position = .zero
+        }
+    }
+
+    @ViewBuilder
+    private func hoverSurface<V: View>(_ content: V) -> some View {
+        if let palette {
+            content
+                .modifier(PanelGlassStyle(palette: palette, cornerRadius: cornerRadius,
+                                          tint: borderTint, selected: selected, magnetic: true,
+                                          emphasis: emphasis, addsEdgeDepth: addsEdgeDepth))
+                .modifier(PanelCardHighlight(shape: reflectionShape, size: cardSize, tint: borderTint,
+                                             isDark: palette.colorScheme == .dark, strength: borderOpacity,
+                                             pointer: reduceMotion ? CGPoint(x: 0, y: -0.4) : position,
+                                             isHovered: isHovered))
+        } else {
+            // 分段选项的悬停框与下方的选中底板独立。
+            content.overlay {
+                reflectionShape.strokeBorder(borderTint.opacity(borderOpacity), lineWidth: 0.75)
+                    .opacity(isHovered ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }
@@ -995,13 +1042,15 @@ private struct PointerCardButtonStyle: ButtonStyle {
     let palette: PanelPalette
     var selected = false
     var cornerRadius: CGFloat = 12
-    var edgeLift: Double = 3
+    var edgeLift: Double = 5.8
+    var addsEdgeDepth = true
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .modifier(PointerCardHover(cornerRadius: cornerRadius, borderTint: tint,
                                        borderOpacity: 0.80, palette: palette, selected: selected,
-                                       edgeLift: edgeLift, isPressed: configuration.isPressed))
+                                       edgeLift: edgeLift, addsEdgeDepth: addsEdgeDepth,
+                                       isPressed: configuration.isPressed))
     }
 }
 
@@ -1020,37 +1069,46 @@ private struct PanelPressButtonStyle: ButtonStyle {
     }
 }
 
-/// 小按钮仅在悬停时显露玻璃与细边，前景和命中范围始终保持不变。
+/// 小按钮在偏转的卡面上使用薄底和细边，前景颜色独立于玻璃。
 private struct PanelHoverPlate<Content: View>: View {
     let palette: PanelPalette
-    let plate: Color
     var cornerRadius: CGFloat = 8
     var circular = false
-    /// 静止态玻璃板的不透明度。默认 0：只有悬停才浮出。需要长期可见的圆框传入更高值。
+    /// 默认只在悬停时浮出，明细关闭键的圆框常显。
     var restingOpacity: Double = 0
     @ViewBuilder let content: (Bool) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @PanelState private var isHovered = false
 
-    private var shape: AnyShape {
-        circular ? AnyShape(Circle()) :
-            AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    private var isDark: Bool { palette.colorScheme == .dark }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: circular ? 15 : cornerRadius,
+                         style: circular ? .circular : .continuous)
+    }
+
+    private var fill: Color {
+        if reduceTransparency { return palette.softWhite }
+        return isDark ? .black.opacity(0.06) : .white.opacity(0.22)
     }
 
     var body: some View {
         content(isHovered)
+            .foregroundStyle(isHovered ? palette.primary : palette.secondary)
             .background {
-                GeometryReader { geometry in
-                    // 圆形控件使用等边尺寸；玻璃、反光和轮廓共享同一裁切。
-                    shape.fill(plate)
-                        .modifier(PanelGlassStyle(palette: palette,
-                            cornerRadius: circular ? min(geometry.size.width, geometry.size.height) / 2 : cornerRadius,
-                            isControl: true))
-                        .clipShape(shape)
-                        .opacity(isHovered ? 1 : restingOpacity)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                // 避免在会旋转的卡面中二次采样原生玻璃背景。
+                shape.fill(fill)
+                    .overlay {
+                        shape.strokeBorder(LinearGradient(colors: [
+                            .white.opacity(isDark ? 0.48 : 0.70),
+                            palette.tileBorder,
+                            .white.opacity(isDark ? 0.22 : 0.38)
+                        ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.75)
+                    }
+                    .opacity(isHovered ? 1 : restingOpacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .contentShape(shape)
             .onHover { isHovered = $0 }
@@ -1209,11 +1267,16 @@ private struct PanelSliderChrome: View, Animatable {
     private var scaleY: CGFloat { 1 + (reduced ? 0 : hover) * 0.03 - pressure * 0.045 - abs(direction) * 0.015 }
     private var angle: CGFloat { direction * .pi / 90 }
     private var lift: CGFloat { -pressure * 0.8 }
+    private var lightBaseCoverage: Double { PanelWhiteGlass.coverage(at: progress) }
 
     var body: some View {
         ZStack(alignment: .leading) {
             Color.clear
                 .modifier(PanelSliderClearGlass())
+                .overlay {
+                    Capsule().strokeBorder(.black.opacity(lightBaseCoverage * 0.16), lineWidth: 0.65)
+                        .allowsHitTesting(false)
+                }
                 .frame(height: trackHeight)
                 .overlay {
                     PanelSliderStarlight(reduced: reduced || !enabled,
@@ -1263,8 +1326,10 @@ private struct PanelSliderChrome: View, Animatable {
                         .allowsHitTesting(false)
                 }
                 .overlay {
-                    Capsule().strokeBorder(.white.opacity(focused ? 0.72 : hovered || dragging ? 0.58 : 0.38),
-                                            lineWidth: focused ? 0.9 : 0.55)
+                    Capsule().strokeBorder(LinearGradient(colors: [
+                        .white.opacity(focused ? 0.72 : hovered || dragging ? 0.58 : 0.38),
+                        .black.opacity(lightBaseCoverage * 0.32)
+                    ], startPoint: .top, endPoint: .bottom), lineWidth: focused ? 0.9 : 0.65)
                         .allowsHitTesting(false)
                 }
                 .frame(width: knobSize.width, height: knobSize.height)
@@ -1622,8 +1687,65 @@ private struct PanelControlButtonStyle: ButtonStyle {
         configuration.label
             .modifier(PointerCardHover(cornerRadius: 6, borderTint: tint,
                                        borderOpacity: selected ? 0.80 : 0.60, palette: palette,
-                                       selected: selected, edgeLift: 2,
+                                       selected: selected, edgeLift: 2, addsEdgeDepth: false,
                                        isPressed: configuration.isPressed, scalesOnPress: scalesContent))
+    }
+}
+
+/// 小滑块沿用下方底色。选中与悬停主要靠轮廓和切边区分。
+private struct PanelSegmentGlassPlate: View {
+    let palette: PanelPalette
+    let selected: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var isDark: Bool { palette.colorScheme == .dark }
+    private let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+    private var fill: Color {
+        if reduceTransparency { return palette.softWhite }
+        if isDark { return .black.opacity(selected ? 0.14 : 0.045) }
+        return .white.opacity(selected ? 0.19 : 0.10)
+    }
+
+    var body: some View {
+        shape.fill(fill)
+            .overlay {
+                let edgeStrength = selected ? 1.35 : 1.0
+                shape.strokeBorder(LinearGradient(colors: [
+                    .white.opacity((isDark ? 0.32 : 0.53) * edgeStrength),
+                    palette.tileBorder,
+                    .white.opacity((isDark ? 0.18 : 0.29) * edgeStrength)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.75)
+            }
+            .overlay {
+                shape.inset(by: 0.9).strokeBorder(LinearGradient(stops: [
+                    .init(color: .white.opacity(selected ? 0.19 : 0.12), location: 0),
+                    .init(color: .clear, location: 0.37),
+                    .init(color: .clear, location: 0.70),
+                    .init(color: .white.opacity(selected ? 0.11 : 0.07), location: 1)
+                ], startPoint: .top, endPoint: .bottom), lineWidth: 0.65)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PanelSegmentOptionStyle: ButtonStyle {
+    let palette: PanelPalette
+    let selected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @PanelState private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                PanelSegmentGlassPlate(palette: palette, selected: false)
+                    .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+                    .opacity(hovered && !selected ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered && !selected)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: configuration.isPressed)
+            }
+            .onHover { hovered = $0 }
     }
 }
 
@@ -1643,15 +1765,14 @@ private struct PanelSegmentedControl<Value: Equatable>: View {
                 let selected = selection == option.0
                 Button { selection = option.0 } label: {
                     Text(option.1)
-                        .font(.system(size: 11, weight: selected ? .medium : .regular))
-                        .foregroundStyle(selected ? palette.selectedText : palette.secondary)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? palette.primary : palette.secondary)
                         .transaction { $0.animation = nil }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(PanelControlButtonStyle(tint: palette.accent, selected: selected,
-                                                     scalesContent: false))
+                .buttonStyle(PanelSegmentOptionStyle(palette: palette, selected: selected))
                 .help(optionHelp?(option.0) ?? option.1)
                 .accessibilityLabel("\(label)，\(option.1)")
                 .accessibilityValue(selected ? "已选择" : "未选择")
@@ -1660,60 +1781,69 @@ private struct PanelSegmentedControl<Value: Equatable>: View {
         }
         .background {
             GeometryReader { geometry in
-                if !options.isEmpty {
+                if let selectedIndex = options.firstIndex(where: { $0.0 == selection }) {
                     let slotWidth = max(0, (geometry.size.width - CGFloat(options.count - 1) * 3) / CGFloat(options.count))
-                    let selectedIndex = options.firstIndex { $0.0 == selection } ?? 0
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.accent.opacity(0.18))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.60), lineWidth: 0.75))
+                    PanelSegmentGlassPlate(palette: palette, selected: true)
                         .frame(width: slotWidth, height: geometry.size.height)
                         .offset(x: CGFloat(selectedIndex) * (slotWidth + 3))
                         .animation(reduceMotion ? nil : .smooth(duration: 0.23, extraBounce: 0), value: selection)
                 }
             }
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .padding(3)
         .modifier(PanelGlassStyle(palette: palette, cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.tileBorder, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }
 }
 
-/// 外观从真实 AppKit 视图读取；popover 中 SwiftUI 的 colorScheme 曾与窗口外观不一致。
-/// 覆盖原生弹窗全部轮廓，箭头与正文来自同一层玻璃 / 颜色。
+/// 高通透时直接露出 AppKit 弹窗本身的玻璃，箭头与正文共用同一材质。
+/// 降低通透度时，逐渐显露柔白底材。
 struct PanelWindowSurface: View {
     @ObservedObject var preferences: Preferences
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var transparency: Double {
         Preferences.normalizedPanelTransparency(preferences.panelTransparency)
     }
-    private var usesClearGlass: Bool { transparency >= 0.65 }
-
     var body: some View {
         Group {
-            if #available(macOS 26.0, *), !reduceTransparency {
-                ZStack {
-                    Rectangle().fill(.thickMaterial)
-                        .opacity(pow(max(0, (0.45 - transparency) / 0.45), 2) * 0.85)
-                }
-                .glassEffect(usesClearGlass ? Glass.clear : Glass.regular, in: Rectangle())
+            if reduceTransparency {
+                PanelPalette(transparency: 0, colorScheme: colorScheme).surface
+            } else if #available(macOS 26.0, *) {
+                PanelWhiteGlass(transparency: transparency)
             } else {
                 PanelMaterial().overlay {
-                    PanelPalette(transparency: reduceTransparency ? 0 : transparency)
-                        .surface.opacity(reduceTransparency ? 1 : 0.22 * (1 - transparency))
+                    PanelWhiteGlass(transparency: transparency)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
         .allowsHitTesting(false)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: usesClearGlass)
+    }
+}
+
+/// 柔白底材只参与颜色混合，背景的折射由原生弹窗负责。
+private struct PanelWhiteGlass: View {
+    let transparency: Double
+
+    static func coverage(at transparency: Double) -> Double {
+        pow(1 - min(max(transparency, 0), 1), 1.35)
+    }
+
+    var body: some View {
+        LinearGradient(stops: [
+            .init(color: Color(red: 0.970, green: 0.969, blue: 0.958), location: 0),
+            .init(color: Color(red: 0.949, green: 0.948, blue: 0.938), location: 0.45),
+            .init(color: Color(red: 0.922, green: 0.925, blue: 0.919), location: 1)
+        ], startPoint: .topLeading, endPoint: .bottomTrailing)
+            .opacity(Self.coverage(at: transparency))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

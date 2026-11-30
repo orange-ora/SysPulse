@@ -483,17 +483,14 @@ final class GPUMonitor {
                 service = IOIteratorNext(iterator)
             }
 
-            var properties: Unmanaged<CFMutableDictionary>?
-            guard IORegistryEntryCreateCFProperties(service, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-                  let dictionary = properties?.takeRetainedValue() as? [String: Any],
-                  let statistics = dictionary["PerformanceStatistics"] as? [String: Any] else { continue }
+            guard let (statistics, coreCount) = Self.acceleratorProperties(service) else { continue }
 
             if let value = Self.readUtilization(from: statistics) {
                 sawUtilization = true
                 best = max(best ?? 0, value)
             }
 
-            if let count = dictionary["gpu-core-count"] as? Int {
+            if let count = coreCount {
                 bestCores = max(bestCores ?? 0, count)
             }
 
@@ -512,6 +509,24 @@ final class GPUMonitor {
         utilization = best
         memoryInUse = bestMemory
         cores = bestCores
+    }
+
+    private static func acceleratorProperties(_ service: io_service_t) -> ([String: Any], Int?)? {
+        // 先读核心数；不提供它的驱动直接走旧路径，不额外采一次动态统计。
+        if let coreCount = IORegistryEntryCreateCFProperty(
+            service, "gpu-core-count" as CFString, kCFAllocatorDefault, 0
+        )?.takeRetainedValue() as? Int,
+           let statistics = IORegistryEntryCreateCFProperty(
+            service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0
+        )?.takeRetainedValue() as? [String: Any] {
+            return (statistics, coreCount)
+        }
+        // 定向读取缺失时保留原先的整表读取和类型判定。
+        var properties: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(service, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let dictionary = properties?.takeRetainedValue() as? [String: Any],
+              let statistics = dictionary["PerformanceStatistics"] as? [String: Any] else { return nil }
+        return (statistics, dictionary["gpu-core-count"] as? Int)
     }
 }
 

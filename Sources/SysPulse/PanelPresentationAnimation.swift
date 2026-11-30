@@ -73,14 +73,22 @@ final class PanelPresentationAnimation {
     }
 
     func reopen(completion: @escaping () -> Void) {
+        // 停顿期间窗口还在原位，反向时直接恢复交互。
+        if progress == 1 && contraction == 0 {
+            cancel()
+            completion()
+            return
+        }
         run(to: 1, duration: 0.22, completion: completion)
     }
 
     func close(completion: @escaping () -> Void) {
-        run(to: 0, duration: 0.24, completion: completion)
+        // 面板已展开时先停一拍。打开到一半反向时立即接着当前姿态收起。
+        run(to: 0, duration: 0.24, delay: link == nil ? 0.05 : 0, completion: completion)
     }
 
-    private func run(to target: CGFloat, duration: CFTimeInterval, completion: @escaping () -> Void) {
+    private func run(to target: CGFloat, duration: CFTimeInterval, delay: CFTimeInterval = 0,
+                     completion: @escaping () -> Void) {
         cancel()
         guard let window else { completion(); return }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
@@ -99,7 +107,7 @@ final class PanelPresentationAnimation {
         // 中途反向不退回起点，也不把很短的余程挤成一两帧。
         self.duration = max(duration * sqrt(abs(target - progress)), 0.10)
         self.completion = completion
-        startTimestamp = CACurrentMediaTime()
+        startTimestamp = CACurrentMediaTime() + delay
         let link = window.displayLink(target: self, selector: #selector(step(_:)))
         let reportedRate = window.screen?.maximumFramesPerSecond ?? 60
         let nativeRate = Float(reportedRate > 0 ? reportedRate : 60)
@@ -130,6 +138,7 @@ final class PanelPresentationAnimation {
         guard self.link === link else { return }
         // 使用即将显示的时刻，不拿上一帧时间计算下一帧的位置。
         let timestamp = max(link.targetTimestamp, link.timestamp)
+        guard timestamp >= startTimestamp else { return }
         let t = CGFloat(min(max((timestamp - startTimestamp) / duration, 0), 1))
         // 从收起端打开时立即推进，避免缓入和透明度叠加成等待感；关闭与反向仍平滑衔接。
         let isInitialOpening = sourceProgress <= 0.001 && targetProgress == 1

@@ -22,6 +22,8 @@ def block(text, signature):
 
 controller = (REPO / 'Sources/SysPulse/StatusItemController.swift').read_text()
 methods = [block(controller, signature) for signature in [
+    '    private func requestPanelClose(',
+    '    private func openFromExpandedInterface(',
     '    private func beginClosePresentation(',
     '    private func reopenPresentation(',
     '    private func finishOpenPresentation(',

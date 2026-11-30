@@ -54,10 +54,10 @@ struct PreviewState {
     let transparency: Double
 }
 let states = releaseScreenshotsMode ? [
-    PreviewState(name: "panel-v\(releaseVersion)", appearance: .aqua, page: .overview, detail: nil, transparency: 0.71),
-    PreviewState(name: "settings-v\(releaseVersion)", appearance: .aqua, page: .settings, detail: nil, transparency: 0.71),
-    PreviewState(name: "memory-detail-v\(releaseVersion)", appearance: .aqua, page: .overview, detail: .memory, transparency: 0.71),
-    PreviewState(name: "panel-iridescent-v\(releaseVersion)", appearance: .aqua, page: .overview, detail: nil, transparency: 0.71)
+    PreviewState(name: "panel-v\(releaseVersion)", appearance: .aqua, page: .overview, detail: nil, transparency: Preferences.DisplayDefaults.panelTransparency),
+    PreviewState(name: "settings-v\(releaseVersion)", appearance: .aqua, page: .settings, detail: nil, transparency: Preferences.DisplayDefaults.panelTransparency),
+    PreviewState(name: "memory-detail-v\(releaseVersion)", appearance: .aqua, page: .overview, detail: .memory, transparency: Preferences.DisplayDefaults.panelTransparency),
+    PreviewState(name: "panel-iridescent-v\(releaseVersion)", appearance: .aqua, page: .overview, detail: nil, transparency: Preferences.DisplayDefaults.panelTransparency)
 ] : [
     PreviewState(name: "dark", appearance: .darkAqua, page: .overview, detail: nil, transparency: 0.30),
     PreviewState(name: "light", appearance: .aqua, page: .overview, detail: nil, transparency: 0.30),
@@ -213,7 +213,7 @@ func interactionCheck(_ hosting: NSView, completion: @escaping () -> Void) {
         guard preferences.panelTransparency > 0.90, preferences.panelTransparency <= 1 else { fail("full-range transparency slider binding") }
         press("恢复显示默认值", in: hosting)
         guard preferences.refreshInterval == 2, preferences.menuBarLayout == .auto,
-              preferences.menuBarEffect == .diffuse, preferences.panelTransparency == 0.71,
+              preferences.menuBarEffect == .diffuse, preferences.panelTransparency == 0.89,
               preferences.showNetwork, preferences.showCPU, preferences.showGPU,
               preferences.showMemory else { fail("reset button binding") }
         press("返回指标面板", in: hosting)
@@ -305,12 +305,11 @@ func render(_ index: Int) {
     let state = states[index]
     let appearance = NSAppearance(named: state.appearance)!
     app.appearance = appearance
-    preferences.panelTransparency = state.transparency
     if releaseScreenshotsMode {
         preferences.resetDisplaySettings()
-        preferences.panelTransparency = 0.71
         preferences.menuBarEffect = index == states.count - 1 ? .iridescent : .diffuse
     }
+    preferences.panelTransparency = state.transparency
     let measurement = PanelContentMeasurement()
     let root = DashboardView(monitor: monitor, preferences: preferences, initialPage: state.page,
                              initialDetail: state.detail, usesWindowSurface: popoverMode,

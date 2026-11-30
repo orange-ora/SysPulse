@@ -39,6 +39,8 @@ extension PanelPresentationAnimation {
         animation.close { closes += 1 }
         verify(oldOpen.invalidated && near(animation.sourceProgress, openProgress),
                "presentation: closing reverses from current frame and invalidates old display link")
+        verify(animation.startTimestamp == CACurrentMediaTime(),
+               "presentation: interrupting opening starts closing immediately")
         verify(animation.targetContraction == 1 && animation.sourceContraction == 0,
                "presentation: closing contraction starts independently of reveal progress")
         let beforeStale = window.frame
@@ -62,6 +64,10 @@ extension PanelPresentationAnimation {
                "presentation: only latest open completes at natural geometry")
         verify(animation.link == nil, "presentation: completed timeline removes its display link")
         animation.close { closes += 1 }
+        animation.drive(-0.03 / animation.duration)
+        verify(near(animation.startTimestamp - CACurrentMediaTime(), 0.05) &&
+               window.frame == resting && window.alphaValue == 1 && closes == 0,
+               "presentation: a fully open panel holds its visible frame for 50ms before closing")
         animation.drive(1)
         verify(near(window.frame.width, resting.width * 0.88) && near(window.frame.height, 122.5),
                "presentation: close endpoint contracts twelve percent with real title-height viewport")
@@ -109,6 +115,7 @@ extension PanelPresentationAnimation {
         animation.restore()
     }
     var pendingCompletion: (() -> Void)? { completion }
+    var pendingFrame: CADisplayLink? { link }
 }
 
 extension StatusItemController {
@@ -148,6 +155,17 @@ extension StatusItemController {
         verify(c.presentationAnimation == nil && c.sizingRestorations == 1 && !c.isAnimating,
                "generation: current open completion restores natural sizing exactly once")
         c.beginClosePresentation()
+        let held = c.presentationAnimation!
+        let heldClose = held.pendingCompletion!
+        let heldLink = held.pendingFrame!
+        let heldFrame = window.frame
+        c.togglePopover(nil)
+        held.drive(1, on: heldLink)
+        heldClose()
+        verify(heldLink.invalidated && c.isPanelOpen && !c.isAnimating && !window.ignoresMouseEvents &&
+               window.frame == heldFrame && c.popover.closes == 0,
+               "generation: reopening during the hold restores input immediately and discards the close")
+        c.beginClosePresentation()
         c.presentationAnimation!.drive(1)
         verify(c.popover.closes == 1 && c.pendingPanelReceipt,
                "generation: only live close endpoint arms receipt and requests native close")
@@ -176,6 +194,48 @@ extension StatusItemController {
         verify(missing.popover.closes == 1 && missing.presentationAnimation == nil,
                "generation: missing attached window closes immediately without fake geometry")
     }
+
+    static func runExpandedInterfaceChecks() {
+        let c = StatusItemController()
+        c.isPanelOpen = false
+        c.openFromExpandedInterface()
+        verify(c.toggleApplications == 1, "session: begin while idle requests presentation once")
+
+        c.isPanelOpen = true
+        c.isWaitingForShow = true
+        c.isAnimating = true
+        c.requestPanelClose()
+        c.requestPanelClose()
+        verify(c.pendingToggle && !c.isClosingPresentation && c.popover.closes == 0,
+               "session: end before native show queues a close, repeated end cannot unqueue it")
+        c.openFromExpandedInterface()
+        verify(!c.pendingToggle && c.toggleApplications == 1,
+               "session: a new begin before show clears the queued close without opening twice")
+
+        let body = PanelContentController()
+        let window = NSWindow()
+        body.view.window = window
+        c.popover.contentViewController = body
+        c.isWaitingForShow = false
+        c.requestPanelClose()
+        let staleClose = c.presentationAnimation!.pendingCompletion!
+        c.presentationAnimation!.drive(0.4)
+        let frame = window.frame
+        let generation = c.presentationGeneration
+        c.requestPanelClose()
+        verify(c.presentationGeneration == generation && c.isClosingPresentation,
+               "session: duplicate end while closing cannot restart the animation")
+        c.openFromExpandedInterface()
+        staleClose()
+        verify(c.isPanelOpen && !c.isClosingPresentation && window.frame == frame && c.popover.closes == 0,
+               "session: begin while closing reverses from the same frame and supersedes stale completion")
+        c.presentationAnimation!.drive(1)
+        c.requestPanelClose()
+        c.presentationAnimation!.drive(1)
+        verify(!c.isPanelOpen && c.popover.closes == 1 && c.pendingPanelReceipt,
+               "session: the next end still reaches the ordinary close endpoint")
+        c.presentationAnimation?.restore()
+    }
 }
 
 @main struct PresentationEntry {
@@ -183,6 +243,7 @@ extension StatusItemController {
         setbuf(stdout, nil)
         PanelPresentationAnimation.runFrameChecks()
         StatusItemController.runGenerationChecks()
+        StatusItemController.runExpandedInterfaceChecks()
         print("PASS: \(presentationAssertions) presentation frame/reversal/generation assertions; fake coordinates only")
     }
 }

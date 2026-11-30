@@ -20,6 +20,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let preferences = Preferences.shared
     private var cancellables = Set<AnyCancellable>()
     private var outsideClickMonitor: Any?
+    private var expandedInterface: StatusItemExpandedInterface?
     /// 初次 show 的异步回调和自定义开合动画共用交互状态。
     private var isPanelOpen = false
     private var presentationAnimation: PanelPresentationAnimation?
@@ -115,11 +116,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// 升档需要多留的余量（pt）：必须明显大于"降档带来的余量增量"，否则会来回横跳
     private let densityUpgradeBuffer: CGFloat = 14
 
-    override init() {
+    init(useNativeExpandedInterface: Bool = true) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
-        if let button = statusItem.button {
+        if useNativeExpandedInterface, #available(macOS 27.0, *) {
+            expandedInterface = StatusItemExpandedInterface.install(on: statusItem,
+                didBegin: { [weak self] in self?.openFromExpandedInterface() },
+                didEnd: { [weak self] in self?.requestPanelClose() })
+        }
+        if expandedInterface == nil, let button = statusItem.button {
             button.target = self
             button.action = #selector(togglePopover(_:))
         }
@@ -131,8 +137,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // 保留即时 show / close，原生窗口整体从菜单栏平滑展开与收回。
         popover.animates = false
         popover.delegate = self
-        // 面板固定为暖白玻璃；菜单栏读数仍跟随系统外观。
-        popover.appearance = NSAppearance(named: .aqua)
+        // 不覆盖原生弹窗的外观，让玻璃与正文一起跟随系统深浅模式。
         effectObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil, queue: .main) { [weak self] _ in
@@ -141,13 +146,23 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 }
             })
 
-        // 点到别的 App / 桌面就收起。
-        // 注意：状态栏项的窗口属于 WindowServer，对全局监听来说也算"别的 App"，
-        // 所以必须排除落在图标自身区域内的点击，否则每次点击都会先被这里关掉、
-        // 再被按钮 action 重新打开，表现为"快速连点被吞"。
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.popover.isShown else { return }
-            if self.isPointOnStatusItem(NSEvent.mouseLocation) { return }
+        // 点到别的 App / 桌面就收起。状态栏项窗口由系统持有，点击也走全局监听。
+        var outsideEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        if expandedInterface != nil { outsideEvents.insert(.leftMouseUp) }
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: outsideEvents) { [weak self] event in
+            guard let self else { return }
+            // 全局事件没有应用窗口，locationInWindow 即屏幕坐标（不读取稍后的鼠标位置）。
+            let inside = self.isPointOnStatusItem(event.locationInWindow)
+            if event.type == .leftMouseUp {
+                if self.expandedInterface?.shouldCloseOnMouseUp(inside: inside) == true {
+                    self.closePopoverIfShown()
+                }
+                return
+            }
+            if event.type == .leftMouseDown {
+                self.expandedInterface?.recordMouseDown(inside: inside, at: event.timestamp)
+            }
+            guard self.popover.isShown, !inside else { return }
             self.closePopoverIfShown()
         }
 
@@ -332,14 +347,30 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func closePopoverIfShown() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            // 外部点击优先收起，清除先前连点的重新打开意图；重复关闭不重启动画。
-            self.pendingToggle = false
-            guard self.isPanelOpen else { return }
-            if self.isWaitingForShow {
-                self.pendingToggle = true
-                return
-            }
-            self.beginClosePresentation()
+            self.expandedInterface?.cancel()
+            self.requestPanelClose()
+        }
+    }
+
+    private func requestPanelClose() {
+        // 外部点击或会话结束优先收起，清除先前的重新打开意图；重复关闭不重启动画。
+        pendingToggle = false
+        guard isPanelOpen else { return }
+        if isWaitingForShow {
+            pendingToggle = true
+        } else {
+            beginClosePresentation()
+        }
+    }
+
+    private func openFromExpandedInterface() {
+        // 会话回调表达的是目标状态，不是又一次 toggle。
+        pendingToggle = false
+        guard !isPanelOpen else { return }
+        if isClosingPresentation {
+            reopenPresentation()
+        } else {
+            applyToggle()
         }
     }
 
@@ -597,6 +628,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // 位移逐帧调用 show，不能因此重播开合或消费连点。
         guard isWaitingForShow, isPanelOpen else { return }
         isWaitingForShow = false
+        if expandedInterface != nil, pendingToggle {
+            pendingToggle = false
+            popover.performClose(nil)
+            return
+        }
         guard let window = popover.contentViewController?.view.window else {
             restorePreparedPanelWindow()
             finishAnimation()
@@ -661,6 +697,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         lastStatusWindowFrame = nil
         // 先释放旧内容，再消费连点；否则会抹掉刚重新创建的内容控制器。
         popover.contentViewController = nil
+        if !pendingToggle { expandedInterface?.cancel() }
         if receive { receivePanelAtMenuBar() }
         finishAnimation()
     }
@@ -897,7 +934,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         let background = MenuBarImage.background(size: image.size, appearance: button.effectiveAppearance,
                                                 effect: preferences.menuBarEffect, elapsed: backgroundTime,
                                                 foreground: image,
-                                                backingScale: button.window?.backingScaleFactor ?? 2)
+                                                backingScale: button.window?.backingScaleFactor ?? 2,
+                                                rasterize: true)
         glass.setImage(image, background: background)
         glass.setHoverEnabled(effectSuspendReasons.isEmpty)
     }
@@ -1116,8 +1154,74 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 }
 
-/// 星点帧已是不可变位图；仅替换图层内容，不让每拍的 NSImageCell 失效波及玻璃材质。
-private final class StatusItemStarImageView: NSImageView {
+/// macOS 27 的公开 AppKit API。按选择器桥接，让用旧 SDK 构建的二进制也能在 27 上使用它。
+private final class StatusItemExpandedInterface: NSObject {
+    private static let setter = NSSelectorFromString("setExpandedInterfaceDelegate:")
+    private static let sessionGetter = NSSelectorFromString("expandedInterfaceSession")
+    private static let cancelSelector = NSSelectorFromString("cancel")
+    private weak var statusItem: NSStatusItem?
+    private weak var pressedSession: NSObject?
+    private var sessionBeganAt: TimeInterval = 0
+    private let didBegin: () -> Void
+    private let didEnd: () -> Void
+
+    private init(statusItem: NSStatusItem, didBegin: @escaping () -> Void, didEnd: @escaping () -> Void) {
+        self.statusItem = statusItem
+        self.didBegin = didBegin
+        self.didEnd = didEnd
+    }
+
+    static func install(on item: NSStatusItem, didBegin: @escaping () -> Void,
+                        didEnd: @escaping () -> Void) -> StatusItemExpandedInterface? {
+        guard item.responds(to: setter), item.responds(to: sessionGetter) else { return nil }
+        let delegate = StatusItemExpandedInterface(statusItem: item, didBegin: didBegin, didEnd: didEnd)
+        item.setValue(delegate, forKey: "expandedInterfaceDelegate")
+        return delegate
+    }
+
+    private var activeSession: NSObject? {
+        statusItem?.value(forKey: "expandedInterfaceSession") as? NSObject
+    }
+
+    func cancel() {
+        guard let session = activeSession, session.responds(to: Self.cancelSelector),
+              let method = session.method(for: Self.cancelSelector) else { return }
+        // 公开 cancel 返回 void；不使用要求对象返回值的 perform(_:)，按 Objective-C 签名调用。
+        typealias Cancel = @convention(c) (AnyObject, Selector) -> Void
+        unsafeBitCast(method, to: Cancel.self)(session, Self.cancelSelector)
+    }
+
+    // macOS 27 在同一状态项上再次点击不会自动结束 expanded session。
+    // 只接管在当前会话内按下、且在同一状态项内抬起的手势；首次打开仍完全由系统负责。
+    func recordMouseDown(inside: Bool, at timestamp: TimeInterval) {
+        pressedSession = inside && timestamp > sessionBeganAt ? activeSession : nil
+    }
+
+    func shouldCloseOnMouseUp(inside: Bool) -> Bool {
+        defer { pressedSession = nil }
+        guard let pressedSession else { return false }
+        return inside && pressedSession === activeSession
+    }
+
+    @objc(statusItem:didBeginExpandedInterfaceSession:)
+    private func sessionDidBegin(_ item: NSStatusItem, session: NSObject) {
+        guard item === statusItem, activeSession === session else { return }
+        sessionBeganAt = ProcessInfo.processInfo.systemUptime
+        pressedSession = nil
+        didBegin()
+    }
+
+    @objc(statusItemDidEndExpandedInterfaceSession:animated:)
+    private func sessionDidEnd(_ item: NSStatusItem, animated: Bool) {
+        // 迟到的结束回调不能关闭已经进入下一次会话的面板。
+        guard item === statusItem, activeSession == nil else { return }
+        pressedSession = nil
+        didEnd()
+    }
+}
+
+/// 动效帧是不可变位图；直接提交图层，不用 NSImageCell 重新使视图失效。
+private final class StatusItemFrameImageView: NSImageView {
     private var frameImage: NSImage?
     private var frameContents: CGImage?
 
@@ -1183,7 +1287,7 @@ private final class StatusItemGlassView: NSView {
         text.imageAlignment = .alignCenter
         text.setAccessibilityElement(false)
         imageView = text
-        let background: NSImageView = usesGlass ? StatusItemStarImageView(frame: .zero) : NSImageView(frame: .zero)
+        let background = StatusItemFrameImageView(frame: .zero)
         background.imageScaling = .scaleAxesIndependently
         background.setAccessibilityElement(false)
         backgroundImageView = background

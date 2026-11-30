@@ -37,6 +37,11 @@ if name == 'swiftc':
     out.chmod(0o755)
 elif name == 'lipo':
     Path(args[args.index('-output') + 1]).write_text('new executable\n')
+elif name == 'strip':
+    assert args[0] == '-x' and '.noindex/SysPulse.app/Contents/MacOS/SysPulse' in args[1]
+    assert Path(args[1]).read_text() == 'new executable\n'
+    if os.environ.get('FIXTURE_FAIL') == 'strip':
+        sys.exit(1)
 elif name == 'codesign':
     target = Path(args[-1])
     if '--sign' in args and os.environ.get('FIXTURE_FAIL') == 'sign':
@@ -105,7 +110,7 @@ def fixture(root, label, *, local=False, failure='', running=True, no_launch=Fal
     script.write_text(copied)
     commands = case / 'commands'
     commands.mkdir()
-    for name in ('swiftc', 'lipo', 'codesign', 'open', 'git'):
+    for name in ('swiftc', 'lipo', 'strip', 'codesign', 'open', 'git'):
         tool = commands / name
         tool.write_text(MOCK)
         tool.chmod(0o755)
@@ -135,7 +140,7 @@ def fixture(root, label, *, local=False, failure='', running=True, no_launch=Fal
     elif failure or missing_install or fail_stop:
         check(result.returncode != 0, label + ': failure is not reported as success')
         check(actual == 'old executable\n', label + ': original install preserved or restored')
-        if failure in ('sign', 'candidate-verify') or missing_install:
+        if failure in ('strip', 'sign', 'candidate-verify') or missing_install:
             check('\nstop\n' not in '\n' + commands_run, label + ': does not stop old app before candidate verification')
         if failure in ('installed-verify', 'launch'):
             check('open ' in commands_run, label + ': restarts restored previously-running app')
@@ -280,6 +285,7 @@ def main():
                         '-framework', 'AppKit', str(helper), '-o', str(root / 'stop-installed')], check=True)
         check(True, 'real precise-path Swift helper compiles; not executed')
         fixture(root, 'local', local=True)
+        fixture(root, 'strip-failure', failure='strip')
         fixture(root, 'signature-failure', failure='sign')
         fixture(root, 'candidate-verify-failure', failure='candidate-verify')
         fixture(root, 'install-permission-failure', missing_install=True)

@@ -6,17 +6,23 @@ import ServiceManagement
 /// 未签名 / 未放到「应用程序」目录时可能注册失败，这里把错误暴露给界面。
 final class LaunchAtLogin: ObservableObject {
     static let shared = LaunchAtLogin()
+    #if SYSPULSE_TEST_BUILD
+    static let isSupported = false
+    #else
+    static let isSupported = true
+    #endif
 
     @Published private(set) var isEnabled: Bool
     @Published private(set) var errorMessage: String?
 
     private init() {
-        isEnabled = SMAppService.mainApp.status == .enabled
+        isEnabled = Self.isSupported && SMAppService.mainApp.status == .enabled
     }
 
     /// 返回 nil 表示成功，否则返回错误描述。
     @discardableResult
     func set(_ enabled: Bool) -> String? {
+        guard Self.isSupported else { return enabled ? "性能测试版不支持开机启动。" : nil }
         var failure: String?
         do {
             if enabled {

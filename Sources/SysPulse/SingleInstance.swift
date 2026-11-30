@@ -19,6 +19,11 @@ enum SingleInstance {
 
     /// 在创建界面之前调用。若本进程不该继续运行，会直接退出。
     static func enforce() {
+        #if SYSPULSE_TEST_BUILD
+        // 测试版只能使用独立标识与锁；不会转发到正式版或结束正式版实例。
+        let testID = "com.local.syspulse.performance-test"
+        guard Bundle.main.bundleIdentifier == testID, acquireLock(named: "\(testID).instance.lock") else { exit(0) }
+        #else
         let bundleID = Bundle.main.bundleIdentifier ?? "com.local.syspulse"
         let myPID = ProcessInfo.processInfo.processIdentifier
         let iAmInstalled = isCanonicalInstallation(Bundle.main.bundleURL)
@@ -47,13 +52,13 @@ enum SingleInstance {
             }
         }
 
-        guard acquireLock() else { exit(0) }
+        guard acquireLock(named: "com.local.syspulse.instance.lock") else { exit(0) }
+        #endif
     }
 
     /// 取独占文件锁；拿不到说明已经有实例在跑
-    private static func acquireLock() -> Bool {
-        let path = FileManager.default.temporaryDirectory
-            .appendingPathComponent("com.local.syspulse.instance.lock").path
+    private static func acquireLock(named filename: String) -> Bool {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(filename).path
         let descriptor = open(path, O_CREAT | O_RDWR, 0o644)
         guard descriptor >= 0 else { return true }   // 锁文件用不了就不阻塞启动
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {

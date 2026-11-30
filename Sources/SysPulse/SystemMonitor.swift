@@ -21,19 +21,9 @@ final class SystemMonitor: ObservableObject {
     private var timer: Timer?
     private var tick = 0
 
-    /// GPU 采集的节流周期（拍）。**`GPUMonitor.sample` 实测 961.6µs/次，是全部采样操作里最贵的一项**
-    /// （2026-09-30 基准：CPU 11.3µs / 内存 1.4µs / 网络 410µs / 进程数 13.8µs / 渲染 9.7µs）。
-    /// 原因是它每次都要 `IOServiceGetMatchingServices` 枚举 IOAccelerator 并对每个服务
-    /// `IORegistryEntryCreateCFProperties`（会把整个属性字典建出来，我们只读其中两三个键）。
-    ///
-    /// GPU 利用率本来也不会秒级突变，而且**渲染出来的百分比是取整的**
-    /// （`MenuBarImage` 里 `Int(value * 100)`），所以隔几拍取一次几乎看不出来。
-    /// 空闲时它占基线约 48%（961.6µs × 0.5 拍/秒 ≈ 0.48ms/秒），节流到每 4 拍一次
-    /// 就降到约 12%，而 GPU 读数最多滞后 8 秒（2 秒刷新时）。
-    ///
-    /// ⚠️ 跳过的拍**完全不调用 `gpu.sample()`**（不是调用后忽略结果）：`GPUMonitor` 的
-    /// `unavailable` 判定数的是"连续几拍没读到"，如果照常调用就还是每拍都扫，
-    /// 节流就白做了。见 `GPUMonitor.unavailable` 的注释。
+    /// 每 4 拍读取一次 GPU；其他拍沿用最近的读数和可用性状态。
+    /// 默认 2 秒刷新时，GPU 最长约 8 秒更新一次。IOKit 定向读取虽然更省时，
+    /// 这里仍保留原来的采样节奏。跳过时不调用 `gpu.sample()`，避免影响连续缺值判定。
     private let gpuSampleEveryTicks = 4
 
     init() {

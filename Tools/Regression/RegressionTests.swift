@@ -439,16 +439,16 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let prefs = Preferences(defaults: defaults)
-        check(close(prefs.panelTransparency, 0.71) && prefs.showNetwork && prefs.showCPU &&
+        check(close(prefs.panelTransparency, 0.89) && prefs.showNetwork && prefs.showCPU &&
               prefs.showGPU && prefs.showMemory && prefs.refreshInterval == 2 &&
               prefs.menuBarLayout == .auto && prefs.menuBarEffect == .diffuse,
               "display preferences: fresh isolated suite has captured display defaults")
         // 已存旧默认值和其他有效配置均应保留，不被新默认值覆盖。
         prefs.refreshInterval = 1
-        prefs.panelTransparency = 0.30
+        prefs.panelTransparency = 0.71
         prefs.menuBarEffect = .off
         let oldDefaults = Preferences(defaults: UserDefaults(suiteName: suiteName)!)
-        check(oldDefaults.refreshInterval == 1 && close(oldDefaults.panelTransparency, 0.30) &&
+        check(oldDefaults.refreshInterval == 1 && close(oldDefaults.panelTransparency, 0.71) &&
               oldDefaults.menuBarEffect == .off,
               "display preferences: stored previous defaults remain unchanged")
         prefs.showNetwork = false
@@ -498,8 +498,8 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
               defaults.string(forKey: Preferences.Keys.menuBarEffect) == "iridescent",
               "display preferences: retired breathe choice migrates to iridescent and persists")
 
-        for (invalid, expected) in [(Double.nan, 0.71), (Double.infinity, 0.71),
-                                    (-Double.infinity, 0.71), (-0.2, 0.0), (1.2, 1.0)] {
+        for (invalid, expected) in [(Double.nan, 0.89), (Double.infinity, 0.89),
+                                    (-Double.infinity, 0.89), (-0.2, 0.0), (1.2, 1.0)] {
             defaults.set(invalid, forKey: Preferences.Keys.panelTransparency)
             let repaired = Preferences(defaults: defaults)
             check(close(repaired.panelTransparency, expected) &&
@@ -508,8 +508,8 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
                   "display preferences: invalid stored transparency \(invalid) normalizes to \(expected)")
         }
         prefs.panelTransparency = .nan
-        check(close(prefs.panelTransparency, 0.71) &&
-              close(defaults.double(forKey: Preferences.Keys.panelTransparency), 0.71),
+        check(close(prefs.panelTransparency, 0.89) &&
+              close(defaults.double(forKey: Preferences.Keys.panelTransparency), 0.89),
               "display preferences: nonfinite assignment persists safe default")
         prefs.panelTransparency = 2
         check(close(prefs.panelTransparency, 1.0) &&
@@ -530,12 +530,12 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         prefs.resetDisplaySettings()
         check(prefs.showNetwork && prefs.showCPU && prefs.showGPU && prefs.showMemory &&
               prefs.refreshInterval == 2 && prefs.menuBarLayout == .auto &&
-              prefs.menuBarEffect == .diffuse && close(prefs.panelTransparency, 0.71),
+              prefs.menuBarEffect == .diffuse && close(prefs.panelTransparency, 0.89),
               "display preferences: reset updates every display value in memory")
         let reset = Preferences(defaults: UserDefaults(suiteName: suiteName)!)
         check(reset.showNetwork && reset.showCPU && reset.showGPU && reset.showMemory &&
               reset.refreshInterval == 2 && reset.menuBarLayout == .auto &&
-              reset.menuBarEffect == .diffuse && close(reset.panelTransparency, 0.71) &&
+              reset.menuBarEffect == .diffuse && close(reset.panelTransparency, 0.89) &&
               defaults.string(forKey: "unrelatedPreference") == "keep",
               "display preferences: reset persists captured defaults and preserves unrelated preferences")
         check(service.registerCalls == loginCalls.0 && service.unregisterCalls == loginCalls.1 &&
@@ -1010,6 +1010,42 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         print("Liquid star glass production previews: \(previewDirectory.path)")
     }
 
+    static func starMaskDilation() {
+        // Compare against the old per-pixel circular search, including narrow images and corner clipping.
+        var seed: UInt64 = 0x5a17
+        for (width, height) in [(1, 1), (1, 9), (9, 1), (2, 2), (5, 5), (13, 7), (53, 37)] {
+            for pattern in 0..<4 {
+                var rgba = [UInt8](repeating: 255, count: width * height * 4)
+                for i in 0..<(width * height) {
+                    seed = seed &* 6364136223846793005 &+ 1
+                    let alpha: UInt8
+                    switch pattern {
+                    case 0: alpha = 12
+                    case 1: alpha = 13
+                    case 2: alpha = i == 0 || i == width * height - 1 ? 255 : 0
+                    default: alpha = seed >> 61 == 0 ? 13 : 12
+                    }
+                    rgba[i * 4 + 3] = alpha
+                }
+                let reference: [UInt8] = (0..<(width * height)).map { i in
+                    let x = i % width, y = i / width
+                    for dy in -2...2 {
+                        for dx in -2...2 where dx * dx + dy * dy <= 4 {
+                            let nx = x + dx, ny = y + dy
+                            if nx >= 0, nx < width, ny >= 0, ny < height,
+                               rgba[(ny * width + nx) * 4 + 3] > 12 { return 255 }
+                        }
+                    }
+                    return 0
+                }
+                let actual = rgba.withUnsafeBufferPointer {
+                    MenuBarImage.dilateStarMask(rgba: $0.baseAddress!, width: width, height: height)
+                }
+                check(actual == reference, "star mask \(width)×\(height), pattern \(pattern): matches circular alpha search")
+            }
+        }
+    }
+
     static func starBitmapFrames() {
         let size = NSSize(width: 107, height: 18.5)
         func foreground() -> NSImage {
@@ -1072,6 +1108,55 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         }
     }
 
+    static func gradientBitmapFrames() {
+        func raster(_ image: NSImage, scale: CGFloat, backdrop: NSColor) -> Data {
+            let width = Int(ceil(image.size.width * scale))
+            let height = Int(ceil(image.size.height * scale))
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: width * 4, bitsPerPixel: 32)!
+            let count = width * height * 4
+            rep.bitmapData!.initialize(repeating: 0, count: count)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            let context = NSGraphicsContext(bitmapImageRep: rep)!
+            NSGraphicsContext.current = context
+            backdrop.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill(using: .copy)
+            context.cgContext.scaleBy(x: scale, y: scale)
+            image.draw(in: NSRect(origin: .zero, size: image.size), from: .zero, operation: .sourceOver, fraction: 1)
+            context.flushGraphics()
+            return Data(bytes: rep.bitmapData!, count: count)
+        }
+
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = NSAppearance(named: name)!
+            for effect in [MenuBarEffect.diffuse, .glow] {
+                for scale: CGFloat in [1, 1.5, 2, 3] {
+                    let matches = [NSSize(width: 215, height: 18.5), NSSize(width: 118, height: 32),
+                                   NSSize(width: 71, height: 31)].allSatisfy { size in
+                        [0.0, 0.1, 5.0, 12.4, 100, nil, .nan].allSatisfy { (time: Double?) in
+                            autoreleasepool {
+                                guard let lazy = MenuBarImage.background(size: size, appearance: appearance,
+                                    effect: effect, elapsed: time),
+                                      let frame = MenuBarImage.background(size: size, appearance: appearance,
+                                    effect: effect, elapsed: time, backingScale: scale, rasterize: true),
+                                      let bitmap = frame.representations.first as? NSBitmapImageRep,
+                                      frame.size == size, !frame.isTemplate,
+                                      bitmap.pixelsWide == Int(ceil(size.width * scale)),
+                                      bitmap.pixelsHigh == Int(ceil(size.height * scale)) else { return false }
+                                return [NSColor.clear, NSColor(deviceRed: 0.20, green: 0.33, blue: 0.51, alpha: 1)]
+                                    .allSatisfy { raster(lazy, scale: scale, backdrop: $0) ==
+                                                  raster(frame, scale: scale, backdrop: $0) }
+                            }
+                        }
+                    }
+                    check(matches, "\(name.rawValue)/\(effect.rawValue)/\(scale)x: prepared frames match original gradient pixels, including composited transparency")
+                }
+            }
+        }
+    }
+
     static func installationIdentity() {
         func canonical(_ path: String) -> Bool {
             SingleInstance.isCanonicalInstallation(URL(fileURLWithPath: path))
@@ -1090,7 +1175,9 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         if CommandLine.arguments.contains("--menu-effects-only") {
             displayPreferences()
             starGlass()
+            starMaskDilation()
             starBitmapFrames()
+            gradientBitmapFrames()
             print("\n\(passed) focused menu effect assertions passed.")
             return
         }
@@ -1110,7 +1197,9 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         hostReferences()
         processCount()
         starGlass()
+        starMaskDilation()
         starBitmapFrames()
+        gradientBitmapFrames()
         installationIdentity()
         panelContentSizing()
         print("\n\(passed) regression assertions passed. No GUI app installation or real login-item changes.")

@@ -222,14 +222,15 @@ enum MenuBarImage {
 
     static func background(size: NSSize, appearance: NSAppearance?, effect: MenuBarEffect,
                            elapsed: Double?, foreground: NSImage? = nil, includesStars: Bool = true,
-                           includesSilks: Bool = true, backingScale: CGFloat = 2) -> NSImage? {
+                           includesSilks: Bool = true, backingScale: CGFloat = 2,
+                           rasterize: Bool = false) -> NSImage? {
         guard effect != .off, size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else { return nil }
-        if effect == .iridescent {
-            // 菜单栏副本与正常合成会分别读取图片；先生成一次位图，避免重复绘制微粒。
+        if effect == .iridescent || rasterize {
+            // 菜单栏正常合成与系统副本复用这张位图，不再各自执行绘图回调。
             let scale = backingScale.isFinite ? max(1, backingScale) : 2
             let time = elapsed.flatMap { $0.isFinite ? $0 : nil } ?? 0
-            let frozenKey = time == 0 ? FrozenStarKey(size: size,
+            let frozenKey = effect == .iridescent && time == 0 ? FrozenStarKey(size: size,
                 appearance: (appearance ?? NSAppearance.currentDrawing()).name.rawValue,
                 foreground: foreground.map { ObjectIdentifier($0) },
                 stars: includesStars, silks: includesSilks, scale: scale) : nil
@@ -318,25 +319,15 @@ enum MenuBarImage {
                         from: .zero, operation: .copy, fraction: 1)
         context.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
-        var occupied = [Bool](repeating: false, count: width * height)
-        for index in occupied.indices { occupied[index] = bytes[index * 4 + 3] > 12 }
-        // 留出一 pt 的字面保护区；整颗微粒不会贴到笔画或穿过数字。
-        for y in 0..<height {
-            for x in 0..<width {
-                var blocked = false
-                for dy in -2...2 where !blocked {
-                    for dx in -2...2 where dx * dx + dy * dy <= 4 {
-                        let nx = x + dx, ny = y + dy
-                        if nx >= 0, nx < width, ny >= 0, ny < height, occupied[ny * width + nx] {
-                            blocked = true
-                            break
-                        }
-                    }
-                }
-                let offset = (y * width + x) * 4
-                let value: UInt8 = blocked ? 255 : 0
-                for channel in 0..<4 { bytes[offset + channel] = value }
-            }
+        // 从有字面的像素向外扩一 pt（2px），而不是对每个背景像素搜索邻域。
+        let blocked = Self.dilateStarMask(rgba: UnsafePointer(bytes), width: width, height: height)
+        for index in blocked.indices {
+            let value = blocked[index]
+            let offset = index * 4
+            bytes[offset] = value
+            bytes[offset + 1] = value
+            bytes[offset + 2] = value
+            bytes[offset + 3] = value
         }
         bitmap.size = foreground.size
         let mask = NSImage(size: foreground.size)
@@ -344,6 +335,24 @@ enum MenuBarImage {
         cachedStarMaskSource = foreground
         cachedStarMask = mask
         return mask
+    }
+
+    /// 二值保护区：只扩张 alpha > 12 的字面像素。半径 2px 的圆在各行宽度为 1/3/5/3/1。
+    static func dilateStarMask(rgba: UnsafePointer<UInt8>, width: Int, height: Int) -> [UInt8] {
+        var blocked = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let row = y * width
+            for x in 0..<width where rgba[(row + x) * 4 + 3] > 12 {
+                for dy in max(-2, -y)...min(2, height - 1 - y) {
+                    let reach = 2 - abs(dy)
+                    let destination = row + dy * width
+                    for nx in max(0, x - reach)...min(width - 1, x + reach) {
+                        blocked[destination + nx] = 255
+                    }
+                }
+            }
+        }
+        return blocked
     }
 
     private struct LiquidStar {
@@ -869,12 +878,23 @@ enum MenuBarImage {
         case .minimal:
             rows = [line([network]), line([cpu, gpu, memory])]
         }
+        #if SYSPULSE_TEST_BUILD
+        var visibleRows = rows.filter { !$0.isEmpty }
+        if !visibleRows.isEmpty {
+            visibleRows[0].insert(contentsOf: [Segment(text: "T", color: .labelColor, weight: .bold), gap], at: 0)
+        }
+        return visibleRows
+        #else
         return rows.filter { !$0.isEmpty }
+        #endif
     }
 
     /// 悬停提示，展示完整信息。
     static func tooltip(snapshot: MetricsSnapshot) -> String {
         var lines: [String] = []
+        #if SYSPULSE_TEST_BUILD
+        lines.append("SysPulse 性能测试版")
+        #endif
         lines.append("网速  ↓\(Format.speed(snapshot.downSpeed))  ↑\(Format.speed(snapshot.upSpeed))")
         lines.append("CPU   \(Format.percent(snapshot.cpuUsage))（\(snapshot.cpuCores) 核）")
         lines.append("内存  \(Format.percent(snapshot.memoryFraction))  \(Format.bytes(snapshot.memoryUsed)) / \(Format.bytes(snapshot.memoryTotal))  压力：\(snapshot.memoryPressure.title)")
