@@ -99,9 +99,9 @@ struct DeviceInformationCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(PointerCardHover(borderTint: palette.accent, palette: palette,
+        .modifier(PointerCardHover(cornerRadius: 13, borderTint: palette.accent, palette: palette,
                                    emphasis: isCelebrating ? 0.30 : Double(charge) * 0.025))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 13))
     }
 
     private var deviceIcon: some View {

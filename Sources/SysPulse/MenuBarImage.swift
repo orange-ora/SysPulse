@@ -278,7 +278,7 @@ enum MenuBarImage {
         return image
     }
 
-    /// 各背景独立绘制；时间只驱动星点，不影响水色、细丝挑染或字面。
+    /// 各背景独立绘制；星点模式的水纹与微粒共用同一时间，水色与字面保持稳定。
     static func drawEffect(size: NSSize, appearance: NSAppearance? = nil,
                            effect: MenuBarEffect, elapsed: Double?, foreground: NSImage? = nil,
                            includesStars: Bool = true, includesSilks: Bool = true) {
@@ -297,7 +297,6 @@ enum MenuBarImage {
         }
     }
 
-    /// 只有星点缓慢散动；水蓝色内层稳定，不再绘制扫光、流光或闪烁。
     private static var cachedStarMaskSource: NSImage?
     private static var cachedStarMask: NSImage?
 
@@ -356,18 +355,20 @@ enum MenuBarImage {
     }
 
     private struct LiquidStar {
-        let rate: Double
+        let speed: CGFloat
         let phase: Double
-        let amplitudeX: Double
         let originX: Double
         let originY: Double
+    }
+    private struct LiquidStarGroup {
         let radius: CGFloat
         let color: CGColor
+        var stars: [LiquidStar] = []
     }
     private static var cachedLiquidStarCount = 0
-    private static var cachedLiquidStars: [LiquidStar] = []
+    private static var cachedLiquidStars: [LiquidStarGroup] = []
 
-    private static func liquidStars(count: Int) -> [LiquidStar] {
+    private static func liquidStars(count: Int) -> [LiquidStarGroup] {
         if count == cachedLiquidStarCount { return cachedLiquidStars }
         func random(_ seed: Double) -> Double {
             let value = sin(seed * 127.1 + 311.7) * 43758.5453
@@ -376,20 +377,91 @@ enum MenuBarImage {
         let extraGoldCount = max(40, count / 6)
         let gold = NSColor(calibratedRed: 1, green: 0.84, blue: 0.50, alpha: 1)
         // 参数只随候选数变化，缓存限于当前排版，不累积历史尺寸。
-        cachedLiquidStars = (0..<(count + extraGoldCount)).compactMap { index in
-            guard index % 4 != 3 else { return nil }
+        var groups = [(0.24, 0.43), (0.36, 0.55), (0.50, 0.68)].flatMap { (radius: CGFloat, alpha: CGFloat) in
+            [NSColor.white, gold].map { LiquidStarGroup(radius: radius, color: $0.withAlphaComponent(alpha).cgColor) }
+        }
+        for index in 0..<(count + extraGoldCount) where index % 4 != 3 {
             let seed = Double(index)
-            let radius: CGFloat = index % 17 == 0 ? 0.50 : index % 5 == 0 ? 0.36 : 0.24
-            let alpha: CGFloat = index % 17 == 0 ? 0.68 : index % 5 == 0 ? 0.55 : 0.43
-            let tint = index >= count || random(seed + 911) < 0.22 ? gold : NSColor.white
-            return LiquidStar(rate: 0.24 + random(seed + 137) * 0.36,
-                              phase: random(seed + 293) * .pi * 2,
-                              amplitudeX: 0.012 + random(seed + 409) * 0.022,
-                              originX: random(seed + 1), originY: random(seed + 71),
-                              radius: radius, color: tint.withAlphaComponent(alpha).cgColor)
+            let size = index % 17 == 0 ? 2 : index % 5 == 0 ? 1 : 0
+            let isGold = index >= count || random(seed + 911) < 0.22
+            groups[size * 2 + (isGold ? 1 : 0)].stars.append(
+                LiquidStar(speed: 7 + random(seed + 137) * 14,
+                           phase: random(seed + 293) * .pi * 2,
+                           originX: random(seed + 1), originY: random(seed + 71)))
         }
         cachedLiquidStarCount = count
+        cachedLiquidStars = groups
         return cachedLiquidStars
+    }
+
+    /// 用同一个流场弯曲水纹和星点。两层波的传播速度不同，让水纹在前进时舒展。
+    private static func liquidFlowOffset(x: CGFloat, phase: Double) -> CGFloat {
+        1.5 * sin(x * 0.105 - phase) + 0.6 * sin(x * 0.19 + 2 * phase)
+    }
+
+    /// 让高光完全游出胶囊后再从另一端进入。先对时间取余，长时间运行也保留帧间精度。
+    private static func liquidFlowPosition(origin: Double, span: CGFloat, speed: CGFloat, time: Double) -> CGFloat {
+        let cycle = span / speed
+        let progress = origin + time.truncatingRemainder(dividingBy: cycle) / cycle
+        return (progress - floor(progress)) * span
+    }
+
+    private static func drawLiquidCurrent(in cg: CGContext, size: NSSize, time: Double, dark: Bool) {
+        let phase = time.truncatingRemainder(dividingBy: 7) * (2 * .pi / 7)
+        let lanes: [(origin: Double, y: CGFloat, speed: CGFloat, length: CGFloat)] = size.height > 25
+            ? [(0.23, 0.87, 15, 29), (0.66, 0.50, 18, 34), (0.47, 0.13, 11, 25)]
+            : [(0.24, 0.84, 15, 32), (0.70, 0.16, 12, 27), (0.54, 0.80, 20, 24)]
+        let tint = dark ? NSColor(calibratedRed: 0.62, green: 0.91, blue: 1, alpha: 1)
+                        : NSColor(calibratedRed: 0.12, green: 0.55, blue: 0.84, alpha: 1)
+        let colors = [tint.withAlphaComponent(0), tint.withAlphaComponent(dark ? 0.43 : 0.28),
+                      NSColor.white.withAlphaComponent(dark ? 0.70 : 0.69), tint.withAlphaComponent(0)]
+        let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: colors.map { $0.cgColor } as CFArray, locations: [0, 0.34, 0.72, 1])
+        for lane in lanes {
+            let center = liquidFlowPosition(origin: lane.origin, span: size.width + 48, speed: lane.speed, time: time) - 24
+            let length = min(lane.length, size.width * 0.32) * (0.88 + 0.12 * cos(phase + lane.origin * 6))
+            let y = lane.y * size.height
+            let startX = center - length * 0.58
+            let endX = center + length * 0.42
+            let start = CGPoint(x: startX, y: y + liquidFlowOffset(x: startX, phase: phase))
+            let end = CGPoint(x: endX, y: y + liquidFlowOffset(x: endX, phase: phase))
+            let left = CGPoint(x: startX + length * 0.30, y: y + liquidFlowOffset(x: startX + length * 0.30, phase: phase))
+            let right = CGPoint(x: endX - length * 0.25, y: y + liquidFlowOffset(x: endX - length * 0.25, phase: phase))
+            let crest = 1.05 + 0.35 * sin(phase + lane.origin * 6)
+            let ripple = CGMutablePath()
+            ripple.move(to: start)
+            ripple.addCurve(to: end, control1: CGPoint(x: left.x, y: left.y + crest),
+                           control2: CGPoint(x: right.x, y: right.y + crest * 2))
+            ripple.addCurve(to: start, control1: CGPoint(x: right.x, y: right.y - crest * 1.6),
+                           control2: CGPoint(x: left.x, y: left.y - crest * 0.45))
+            ripple.closeSubpath()
+            if let gradient {
+                cg.saveGState()
+                cg.addPath(ripple)
+                cg.clip()
+                cg.drawLinearGradient(gradient, start: CGPoint(x: startX, y: y),
+                                      end: CGPoint(x: endX, y: y), options: [])
+                cg.restoreGState()
+            }
+        }
+
+        let count = max(240, Int(size.width * size.height / 5.6))
+        // 同尺寸、同色的星点合成一条路径，每帧只需填充六次。
+        for group in liquidStars(count: count) {
+            let path = CGMutablePath()
+            for star in group.stars {
+                let x = liquidFlowPosition(origin: star.originX, span: size.width + 8, speed: star.speed, time: time) - 4
+                let y = 2 + star.originY * max(1, size.height - 4)
+                    + liquidFlowOffset(x: x, phase: phase) * sin(.pi * star.originY)
+                let stretch = group.radius >= 0.36 ? 1.5 + 0.6 * sin(x * 0.105 - phase + star.phase) : 1
+                let horizontalRadius = group.radius * stretch
+                path.addEllipse(in: CGRect(x: x - horizontalRadius, y: y - group.radius,
+                                           width: horizontalRadius * 2, height: group.radius * 2))
+            }
+            cg.setFillColor(group.color)
+            cg.addPath(path)
+            cg.fillPath()
+        }
     }
 
     /// 五缕短而细的挑染，端部自然淡出；不发光，也不做横向扫动。
@@ -476,31 +548,10 @@ enum MenuBarImage {
 
         if includesStars || includesSilks {
             let exclusion = starMask(for: foreground)
-            // 细丝与星点共用字面保护区，水色本身仍保持完整。
+            // 细丝、水纹与星点共用字面保护区，水色本身仍保持完整。
             cg.beginTransparencyLayer(auxiliaryInfo: nil)
             if includesSilks { drawLiquidSilks(in: cg, size: size, dark: dark) }
-            if includesStars {
-                func reflected(_ value: Double) -> Double {
-                    let wrapped = value - floor(value / 2) * 2
-                    return wrapped <= 1 ? wrapped : 2 - wrapped
-                }
-                let count = max(240, Int(size.width * size.height / 5.6))
-                let spanX = max(size.width - 3, 1)
-                let spanY = max(size.height - 3, 1)
-                for star in liquidStars(count: count) {
-                    let rate = star.rate
-                    let phase = star.phase
-                    let driftX = star.amplitudeX * sin(time * rate + phase)
-                               + 0.012 * sin(time * (rate * 1.37) - phase * 1.8)
-                    let driftY = 0.13 * sin(time * (rate * 0.71) + phase * 1.7)
-                               + 0.07 * sin(time * (rate * 1.31) - phase)
-                    let point = CGPoint(x: 1.5 + reflected(star.originX + driftX) * spanX,
-                                        y: 1.5 + reflected(star.originY + driftY) * spanY)
-                    cg.setFillColor(star.color)
-                    cg.fillEllipse(in: CGRect(x: point.x - star.radius, y: point.y - star.radius,
-                                              width: star.radius * 2, height: star.radius * 2))
-                }
-            }
+            if includesStars { drawLiquidCurrent(in: cg, size: size, time: time, dark: dark) }
             if let exclusion {
                 cg.setBlendMode(.destinationOut)
                 exclusion.draw(in: NSRect(origin: .zero, size: size), from: .zero,

@@ -23,6 +23,7 @@ extension PanelPresentationAnimation {
         let anchor = NSRect(x: 760, y: 910, width: 52, height: 24)
         let animation = PanelPresentationAnimation(popover: popover, window: window, menuAnchor: anchor)!
         verify(near(animation.entryHeight, 122.5), "presentation: entry includes 96pt real body plus measured chrome")
+        verify(near(animation.exitHeight, 46.5), "presentation: exit brings the bottom edge toward the menu bar")
         verify(animation.maximumLift == 8, "presentation: closing lift caps at eight points")
         var opens = 0, closes = 0
         animation.open { opens += 1 }
@@ -51,6 +52,7 @@ extension PanelPresentationAnimation {
         verify(near(window.frame.width, resting.width * 0.94) && body.contraction == 0,
                "presentation: closing midpoint contracts the window six percent and leaves the document untransformed")
         verify(near(window.frame.maxY, resting.maxY + 4), "presentation: midpoint lift follows same contraction timeline")
+        verify(window.alphaValue == 1, "presentation: close remains fully visible as the bottom edge moves upward")
         let closeLink = animation.link!
         let currentFrame = window.frame
         let currentContraction = animation.contraction
@@ -69,8 +71,8 @@ extension PanelPresentationAnimation {
                window.frame == resting && window.alphaValue == 1 && closes == 0,
                "presentation: a fully open panel holds its visible frame for 50ms before closing")
         animation.drive(1)
-        verify(near(window.frame.width, resting.width * 0.88) && near(window.frame.height, 122.5),
-               "presentation: close endpoint contracts twelve percent with real title-height viewport")
+        verify(near(window.frame.width, resting.width * 0.88) && near(window.frame.height, 46.5),
+               "presentation: close ends at a shorter viewport than opening starts from")
         verify(window.alphaValue == 0 && body.contraction == 0 && closes == 1,
                "presentation: close completion follows the invisible window endpoint while the document stays natural")
         animation.restore()

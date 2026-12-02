@@ -6,11 +6,29 @@ extension StatusItemGlassView {
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         verify(hoverEnabled, "hover: controller enables tracking for star glass before pointer checks")
         setHoverEnabled(true)
+        let restingPath = restingBorder!.boundingBoxOfPath
+        let nearby = NSPoint(x: laidOutFrame.minX - 3, y: laidOutFrame.midY)
+        setHovered(false, point: nearby, animated: false)
+        let leftPath = highlightMask.path!.boundingBoxOfPath
+        let attractedOpacity = hoverHighlight.opacity
+        verify(CATransform3DIsIdentity(contentView.layer!.transform) && hoverReflection.opacity == 0 &&
+               (reduced ? leftPath == restingPath && attractedOpacity == 0 :
+                   leftPath.minX < restingPath.minX - 0.5 && leftPath.maxX == restingPath.maxX && attractedOpacity > 0),
+               "hover: an outside pointer stretches the nearby border without moving the capsule")
+        setHovered(false, point: NSPoint(x: laidOutFrame.midX, y: laidOutFrame.minY - 6), animated: false)
+        let bottomPath = highlightMask.path!.boundingBoxOfPath
+        verify(reduced ? bottomPath == restingPath :
+                   bottomPath.minY < restingPath.minY - 0.5 && abs(bottomPath.maxY - restingPath.maxY) < 0.00001,
+               "hover: the bottom border stretches locally before entry")
+        setHovered(false, point: NSPoint(x: laidOutFrame.midX, y: laidOutFrame.minY - 20), animated: false)
+        verify(highlightMask.path!.boundingBoxOfPath == restingPath && hoverHighlight.opacity == 0,
+               "hover: moving beyond the attraction range restores neutral geometry")
         setHovered(true, point: NSPoint(x: laidOutFrame.maxX, y: laidOutFrame.maxY), animated: false)
         verify(hoverReflection.opacity == 1 && hoverHighlight.opacity == 1,
                "hover: reflection and directional edge illuminate together")
-        verify(hoverReflection.startPoint == hoverHighlight.startPoint &&
-               hoverReflection.startPoint == (reduced ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 1, y: 1)),
+        verify(hoverReflection.startPoint == (reduced ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 1, y: 1)) &&
+               (reduced ? hoverHighlight.startPoint == CGPoint(x: 0.5, y: 0.5) :
+                   hoverHighlight.startPoint.x > 0.9 && hoverHighlight.startPoint.y > 0.8),
                "hover: light follows pointer or remains centered with Reduce Motion")
         func layers(_ layer: CALayer) -> [CALayer] {
             [layer] + (layer.sublayers ?? []).flatMap { layers($0) }
@@ -57,12 +75,31 @@ extension StatusItemGlassView {
             verify(backgroundImageView.layer?.contents != nil,
                    "hover: background contents recover after a cleared frame")
         }
-        let xLength = sqrt(transform.m11 * transform.m11 + transform.m12 * transform.m12 + transform.m13 * transform.m13)
-        let yLength = sqrt(transform.m21 * transform.m21 + transform.m22 * transform.m22 + transform.m23 * transform.m23)
+        let contentLayer = contentView.layer!
+        let centerX = contentLayer.bounds.width * (0.5 - contentLayer.anchorPoint.x)
+        let centerY = contentLayer.bounds.height * (0.5 - contentLayer.anchorPoint.y)
+        // Remove the change of origin so the norms measure rotation, before perspective projection.
+        let centered = CATransform3DTranslate(
+            CATransform3DConcat(transform, CATransform3DMakeTranslation(-centerX, -centerY, 0)), centerX, centerY, 0)
+        let xLength = sqrt(centered.m11 * centered.m11 + centered.m12 * centered.m12 + centered.m13 * centered.m13)
+        let yLength = sqrt(centered.m21 * centered.m21 + centered.m22 * centered.m22 + centered.m23 * centered.m23)
         verify(abs(xLength - 1) < 0.00001 && abs(yLength - 1) < 0.00001,
                "hover: rotation preserves unit scale and adds no whole-strip enlargement")
         verify(reduced ? CATransform3DIsIdentity(transform) : !CATransform3DIsIdentity(transform),
                "hover: tilt respects actual Reduce Motion setting")
+        func projected(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let w = x * transform.m14 + y * transform.m24 + transform.m44
+            return CGPoint(x: (x * transform.m11 + y * transform.m21 + transform.m41) / w,
+                           y: (x * transform.m12 + y * transform.m22 + transform.m42) / w)
+        }
+        let center = projected(centerX, centerY)
+        verify(abs(center.x - centerX) < 0.00001 && abs(center.y - centerY) < 0.00001,
+               "hover: content rotates about its visual center, even with AppKit's corner anchor")
+        let halfWidth = contentLayer.bounds.width * 0.5
+        let leftEdge = projected(centerX - halfWidth, centerY)
+        let rightEdge = projected(centerX + halfWidth, centerY)
+        verify(reduced || (leftEdge.y < center.y - 0.5 && rightEdge.y > center.y + 0.5),
+               "hover: both capsule ends move visibly in opposite directions")
         verify(bounds == initialBounds && imageView.frame.size == glyphSize && imageView.imageScaling == .scaleNone,
                "hover: fixed hit bounds and intrinsic glyph layout survive tilt")
         let sublayers = contentView.layer!.sublayers!
@@ -81,7 +118,8 @@ extension StatusItemGlassView {
         verify(hoverReflection.opacity == 0 && hoverHighlight.opacity == 0 && CATransform3DIsIdentity(contentView.layer!.transform),
                "hover: sleep/off disabling clears light and tilt immediately")
         verify((contentView.layer!.animationKeys() ?? []).isEmpty &&
-               (hoverReflection.animationKeys() ?? []).isEmpty && (hoverHighlight.animationKeys() ?? []).isEmpty,
+               (hoverReflection.animationKeys() ?? []).isEmpty && (hoverHighlight.animationKeys() ?? []).isEmpty &&
+               (highlightMask.animationKeys() ?? []).isEmpty,
                "hover: disabling removes transient pointer animations")
         verify(hitTest(NSPoint(x: bounds.midX, y: bounds.midY)) == nil,
                "hover: reflection layers do not consume status button clicks")

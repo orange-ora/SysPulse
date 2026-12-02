@@ -71,9 +71,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var measuredDensityIndex: Int?
     /// 各档位实测过的最大图片宽度，用来判断"升档是否放得下"
     private var densityWidths: [CGFloat] = [0, 0, 0]
-    /// 共用背景时钟；液态玻璃只驱动星点，其他背景按各自规则变化。
-    /// 保持十 fps，不增加新时钟；面板开合期间同样继续更新。
-    private let effectFramesPerSecond: Double = 10
+    /// 水纹需要更平滑的位移，其他背景使用原来的刷新间隔。
+    private var effectFrameInterval: TimeInterval {
+        preferences.menuBarEffect == .iridescent && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? 1.0 / 16 : 1.0 / 10
+    }
     // 共用实际经过秒数，各效果在自己的绘制函数里换算周期。
     /// 所有背景效果共用的轻量定时器。
     private var effectTimer: Timer?
@@ -144,6 +146,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     self?.statusItem.button?.layer?.removeAnimation(forKey: "panel.receipt")
                 }
+                self?.applyEffectState(redrawIfStopped: false)
             })
 
         // 点到别的 App / 桌面就收起。状态栏项窗口由系统持有，点击也走全局监听。
@@ -155,7 +158,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             let inside = self.isPointOnStatusItem(event.locationInWindow)
             if event.type == .leftMouseUp {
                 if self.expandedInterface?.shouldCloseOnMouseUp(inside: inside) == true {
-                    self.closePopoverIfShown()
+                    if self.isClosingPresentation {
+                        self.reopenPresentation()
+                    } else {
+                        self.closePopoverIfShown()
+                    }
                 }
                 return
             }
@@ -235,7 +242,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     ///
     /// 为什么要监听这么多条：它们覆盖面不同且互不完全包含 ——
     /// `screensDidSleep` 只管显示器断电；锁屏时显示器可能还亮着；屏保又可能先于锁屏。
-    /// 少听一条就会出现"锁着屏还在 10fps 重画"。
+    /// 少听一条就会出现"锁着屏还在重画"。
     /// （实测 2026-09-30：挂起生效时 CPU 9.40% → 0.80%，恢复后 → 10.15%，可逆。
     ///  验证时是**合成投递** `com.apple.screensaver.didstart/didstop` 触发的。）
     private func observeEffectSuspendConditions() {
@@ -291,9 +298,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     private func startEffectTimer() {
-        guard effectTimer == nil else { return }
-        let interval = 1.0 / effectFramesPerSecond
-        effectStartedAt = CACurrentMediaTime() - effectElapsed
+        let interval = effectFrameInterval
+        if let effectTimer {
+            guard effectTimer.timeInterval != interval else { return }
+            effectTimer.invalidate()
+        } else {
+            effectStartedAt = CACurrentMediaTime() - effectElapsed
+        }
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.effectElapsed = CACurrentMediaTime() - self.effectStartedAt
@@ -346,9 +357,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// 再关，让菜单先收干净。
     func closePopoverIfShown() {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.expandedInterface?.cancel()
-            self.requestPanelClose()
+            // 原生菜单栏会话留到动画结束，在 popoverDidClose 中清理。
+            self?.requestPanelClose()
         }
     }
 
@@ -776,7 +786,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // `let index = currentDensityIndex` 才是**本次真正渲染**的档位。
         // 旧写法把它放在渲染之后，等于「这一拍做决策、下一拍才画出来」——
         // 而"下一拍"是什么取决于谁还会再调一次这里：
-        //   · 动效开着 → 下一帧，约 100ms 后（`effectFramesPerSecond` = 10；DEVLOG 实测
+        //   · 动效开着 → 下一帧（DEVLOG 实测
         //     "决策 2.02s → 画出 2.08s"就是它，当时帧率更高所以间隔更短）
         //   · **动效关着（默认值）→ 只剩数据刷新定时器，要再等一整个刷新周期**
         //     2 秒刷新时就是白等 2 秒，加上判定本身需要的 2 拍，体感远不止文档记的 2.08 秒。
@@ -868,7 +878,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// 动效定时器每一拍拿到的都是同一份采样，所以直接复用上一张 `NSImage`。
     /// 每拍重画它会让 AppKit 重新光栅化文字、再排一次状态栏布局，而画出来的像素没有任何变化。
     ///
-    /// 星点在字面保护区之外散动；数值文字只随采样更新。
+    /// 数值文字只随采样更新，水纹和星点由独立的背景层绘制。
     private func textImage(for snapshot: MetricsSnapshot, density: MenuBarDensity, appearance: NSAppearance?) -> NSImage? {
         let effect = preferences.menuBarEffect
         let render = {
@@ -938,6 +948,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                                                 rasterize: true)
         glass.setImage(image, background: background)
         glass.setHoverEnabled(effectSuspendReasons.isEmpty)
+        glass.updatePointerProximity()
     }
 
     /// 换档那一瞬间就按**预测的最终位置**把面板重新锚定好，抢在"系统用中间态摆错位置"
@@ -1274,6 +1285,12 @@ private final class StatusItemGlassView: NSView {
     private var hoverEnabled = false
     private var isHovered = false
     private var position = CGPoint.zero
+    private let pointerReach: CGFloat = 10
+    private let borderPadding: CGFloat = 3
+    private let maximumBorderStretch: CGFloat = 2.1
+    private var borderFocus = CGPoint.zero
+    private var borderStretch: CGFloat = 0
+    private var restingBorder: CGPath?
     private var accessibilityObserver: NSObjectProtocol?
 
     override convenience init(frame frameRect: NSRect) {
@@ -1434,25 +1451,59 @@ private final class StatusItemGlassView: NSView {
     override func mouseMoved(with event: NSEvent) { samplePointer(event) }
     override func mouseExited(with event: NSEvent) {
         guard hoverEnabled else { return }
-        setHovered(false, point: .zero, animated: true)
+        setHovered(false, point: convert(event.locationInWindow, from: nil), animated: true)
     }
 
     private func samplePointer(_ event: NSEvent) {
         guard hoverEnabled else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        setHovered(visibleRect.contains(point), point: point, animated: true)
+        updatePointer(at: convert(event.locationInWindow, from: nil), animated: true)
     }
 
     private func reconcilePointer(animated: Bool) {
         guard hoverEnabled, let window else { resetHover(); return }
+        updatePointer(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), animated: animated)
+    }
+
+    /// AppKit 只在状态项内发送追踪事件，外沿复用现有背景帧来读取指针。
+    func updatePointerProximity() {
+        guard hoverEnabled, !isHovered, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let window, window.isVisible else { return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        setHovered(visibleRect.contains(point), point: point, animated: animated)
+        let nearby = laidOutFrame.insetBy(dx: -pointerReach, dy: -pointerReach).contains(point)
+        guard nearby || borderStretch > 0 else { return }
+        updatePointer(at: point, animated: true)
+    }
+
+    private func updatePointer(at point: NSPoint, animated: Bool) {
+        let local = CGPoint(x: point.x - laidOutFrame.minX, y: point.y - laidOutFrame.minY)
+        let insideCapsule = visibleRect.contains(point) && reflectionMask.path?.contains(local) == true
+        setHovered(insideCapsule, point: point, animated: animated)
     }
 
     private func setHovered(_ hovered: Bool, point: NSPoint, animated: Bool) {
-        let entering = hovered && !isHovered
+        let previousHover = isHovered
+        let previousPosition = position
+        let previousFocus = borderFocus
+        let previousStretch = borderStretch
         isHovered = hovered
-        if hovered, laidOutFrame.width > 0, laidOutFrame.height > 0 {
+        borderFocus = .zero
+        borderStretch = 0
+        if laidOutFrame.width > 0, laidOutFrame.height > 0 {
+            // 找到胶囊轮廓上最靠近指针的点。
+            let radius = min(laidOutFrame.width, laidOutFrame.height) / 2
+            let axis = CGPoint(x: min(max(point.x, laidOutFrame.minX + radius), laidOutFrame.maxX - radius),
+                               y: min(max(point.y, laidOutFrame.minY + radius), laidOutFrame.maxY - radius))
+            let dx = point.x - axis.x
+            let dy = point.y - axis.y
+            let distance = hypot(dx, dy)
+            if distance > 0, abs(distance - radius) < pointerReach {
+                let proximity = 1 - abs(distance - radius) / pointerReach
+                borderStretch = maximumBorderStretch * proximity * proximity * (3 - 2 * proximity)
+                borderFocus = CGPoint(x: axis.x - laidOutFrame.minX + dx * radius / distance + borderPadding,
+                                      y: axis.y - laidOutFrame.minY + dy * radius / distance + borderPadding)
+            }
+        }
+        if hovered || borderStretch > 0 {
             // 按未变换的布局坐标归一化，避免倾斜改变追踪区域。
             position = CGPoint(
                 x: min(max((point.x - laidOutFrame.minX) / laidOutFrame.width, 0), 1) * 2 - 1,
@@ -1460,7 +1511,10 @@ private final class StatusItemGlassView: NSView {
         } else {
             position = .zero
         }
-        refreshHover(animated: animated, duration: hovered ? (entering ? 0.18 : 0.12) : 0.24)
+        if animated, previousHover == hovered, previousPosition == position,
+           previousFocus == borderFocus, previousStretch == borderStretch { return }
+        let duration = hovered ? (previousHover ? 0.12 : 0.18) : (borderStretch > 0 ? 0.12 : 0.24)
+        refreshHover(animated: animated, duration: duration)
     }
 
     private func convertToScreenOriginX() -> CGFloat? {
@@ -1514,6 +1568,8 @@ private final class StatusItemGlassView: NSView {
         resetLayoutMotion()
         isHovered = false
         position = .zero
+        borderFocus = .zero
+        borderStretch = 0
         contentView.layer?.removeAllAnimations()
         hoverReflection.removeAllAnimations()
         hoverHighlight.removeAllAnimations()
@@ -1527,25 +1583,96 @@ private final class StatusItemGlassView: NSView {
         let pointer = reduced ? CGPoint.zero : position
         var transform = CATransform3DIdentity
         if active, !reduced, laidOutFrame.width > 0, laidOutFrame.height > 0 {
-            // 菜单栏高度有限：边缘抬起 1.8 pt，两个方向仍按相同幅度换算。
-            let pitch = atan2(Double(pointer.y) * 1.8, Double(laidOutFrame.height) * 0.5)
-            let yaw = atan2(-Double(pointer.x) * 1.8, Double(laidOutFrame.width) * 0.5)
+            // 按相同的边缘抬升量计算俯仰与偏航。
+            let edgeLift: CGFloat = 2.2
+            let pitch = atan2(pointer.y * edgeLift, laidOutFrame.height * 0.5)
+            let yaw = atan2(-pointer.x * edgeLift, laidOutFrame.width * 0.5)
+            let roll = atan2(pointer.x * edgeLift * 0.5, laidOutFrame.width * 0.5)
             transform.m34 = -1 / 400
-            transform = CATransform3DRotate(transform, CGFloat(pitch), 1, 0, 0)
-            transform = CATransform3DRotate(transform, CGFloat(yaw), 0, 1, 0)
+            transform = CATransform3DRotate(transform, pitch, 1, 0, 0)
+            transform = CATransform3DRotate(transform, yaw, 0, 1, 0)
+            transform = CATransform3DRotate(transform, roll, 0, 0, 1)
+            // AppKit 的背衬图层以左下角为原点；把旋转中心移到胶囊中央。
+            let pivotX = contentLayer.bounds.width * (0.5 - contentLayer.anchorPoint.x)
+            let pivotY = contentLayer.bounds.height * (0.5 - contentLayer.anchorPoint.y)
+            transform = CATransform3DConcat(transform, CATransform3DMakeTranslation(pivotX, pivotY, 0))
+            transform = CATransform3DTranslate(transform, -pivotX, -pivotY, 0)
         }
         let animates = animated && !reduced
         animate(contentLayer, keyPath: "transform", to: NSValue(caTransform3D: transform),
                 animated: animates, duration: duration)
         let center = CGPoint(x: 0.5 + pointer.x * 0.5, y: 0.5 + pointer.y * 0.5)
+        let stretches = hoverEnabled && !reduced && borderStretch > 0
+        let border = stretches ? borderPath(in: highlightMask.bounds, focus: borderFocus, stretch: borderStretch) : restingBorder
+        if let border { animate(highlightMask, keyPath: "path", to: border, animated: animates, duration: duration) }
         for highlight in [hoverReflection, hoverHighlight] {
-            animate(highlight, keyPath: "startPoint", to: NSValue(point: center),
+            let isBorder = highlight === hoverHighlight
+            let outsideBorder = isBorder && stretches && !active
+            var highlightCenter = isBorder && highlight.bounds.width > 0 && highlight.bounds.height > 0
+                ? CGPoint(x: (center.x * laidOutFrame.width + borderPadding) / highlight.bounds.width,
+                          y: (center.y * laidOutFrame.height + borderPadding) / highlight.bounds.height) : center
+            var highlightRadius = CGPoint(x: 0.28, y: 1)
+            if outsideBorder, highlight.bounds.width > 0, highlight.bounds.height > 0 {
+                highlightCenter = CGPoint(x: borderFocus.x / highlight.bounds.width,
+                                          y: borderFocus.y / highlight.bounds.height)
+                highlightRadius = CGPoint(x: 24 / highlight.bounds.width, y: 13 / highlight.bounds.height)
+            }
+            let opacity: CGFloat = active ? 1 : (isBorder && stretches ? 0.85 * borderStretch / maximumBorderStretch : 0)
+            animate(highlight, keyPath: "startPoint", to: NSValue(point: highlightCenter),
                     animated: animates, duration: duration)
-            animate(highlight, keyPath: "endPoint", to: NSValue(point: CGPoint(x: center.x + 0.28, y: center.y + 1)),
+            animate(highlight, keyPath: "endPoint",
+                    to: NSValue(point: CGPoint(x: highlightCenter.x + highlightRadius.x, y: highlightCenter.y + highlightRadius.y)),
                     animated: animates, duration: duration)
-            animate(highlight, keyPath: "opacity", to: NSNumber(value: active ? 1 : 0),
+            animate(highlight, keyPath: "opacity", to: NSNumber(value: Double(opacity)),
                     animated: animates, duration: duration)
         }
+    }
+
+    // 两种轮廓使用同样的路径点，Core Animation 可以插值边缘形状。
+    private func borderPath(in bounds: CGRect, focus: CGPoint = .zero, stretch: CGFloat = 0) -> CGPath {
+        let rect = bounds.insetBy(dx: borderPadding + 0.4, dy: borderPadding + 0.4)
+        let radius = min(rect.width, rect.height) / 2
+        guard radius > 0 else { return CGMutablePath() }
+        let centers = [CGPoint(x: rect.maxX - radius, y: rect.minY + radius),
+                       CGPoint(x: rect.maxX - radius, y: rect.maxY - radius),
+                       CGPoint(x: rect.minX + radius, y: rect.maxY - radius),
+                       CGPoint(x: rect.minX + radius, y: rect.minY + radius)]
+        let path = CGMutablePath()
+        let normalX = focus.x - min(max(focus.x, rect.minX + radius), rect.maxX - radius)
+        let normalY = focus.y - min(max(focus.y, rect.minY + radius), rect.maxY - radius)
+        let normalLength = max(1, hypot(normalX, normalY))
+        func add(_ point: CGPoint, normal: CGPoint) {
+            var vertex = point
+            if stretch > 0 {
+                let distance = hypot(point.x - focus.x, point.y - focus.y) / 20
+                let weight = max(0, 1 - distance * distance)
+                let alignment = max(0, (normal.x * normalX + normal.y * normalY) / normalLength)
+                let offset = stretch * weight * weight * alignment
+                vertex = CGPoint(x: point.x + normal.x * offset, y: point.y + normal.y * offset)
+            }
+            if path.isEmpty { path.move(to: vertex) } else { path.addLine(to: vertex) }
+        }
+        let arcSteps = 12
+        for index in centers.indices {
+            let startAngle = CGFloat(index - 1) * .pi / 2
+            let endAngle = startAngle + .pi / 2
+            let center = centers[index]
+            for step in 0...arcSteps {
+                let angle = startAngle + (endAngle - startAngle) * CGFloat(step) / CGFloat(arcSteps)
+                let normal = CGPoint(x: cos(angle), y: sin(angle))
+                add(CGPoint(x: center.x + normal.x * radius, y: center.y + normal.y * radius), normal: normal)
+            }
+            let next = centers[(index + 1) % centers.count]
+            let normal = CGPoint(x: cos(endAngle), y: sin(endAngle))
+            let lineSteps = index.isMultiple(of: 2) ? 12 : 112
+            for step in 1..<lineSteps {
+                let fraction = CGFloat(step) / CGFloat(lineSteps)
+                add(CGPoint(x: center.x + (next.x - center.x) * fraction + normal.x * radius,
+                            y: center.y + (next.y - center.y) * fraction + normal.y * radius), normal: normal)
+            }
+        }
+        path.closeSubpath()
+        return path
     }
 
     /// 从当前显示值过渡到模型值；Core Animation 自行合成帧，不增加重画计时器。
@@ -1610,7 +1737,7 @@ private final class StatusItemGlassView: NSView {
         let displayedCenter = oldPosition + oldContentCenter - oldAnchor + motion.m41
         let oldWidth = materialView.layer?.presentation()?.bounds.width ?? materialView.bounds.width
         // 悬浮只移除自己的键，反光和边缘拥有独立布局过渡。
-        let pointerLayers: [CALayer?] = [contentView.layer, hoverReflection, hoverHighlight]
+        let pointerLayers: [CALayer?] = [contentView.layer, hoverReflection, hoverHighlight, highlightMask]
         for layer in pointerLayers {
             for key in layer?.animationKeys() ?? [] where key.hasPrefix("pointer.") {
                 layer?.removeAnimation(forKey: key)
@@ -1633,16 +1760,16 @@ private final class StatusItemGlassView: NSView {
                                  width: imageSize.width, height: imageSize.height)
         hoverReflection.frame = contentView.bounds
         reflectionMask.frame = contentView.bounds
-        hoverHighlight.frame = contentView.bounds
-        highlightMask.frame = contentView.bounds
+        hoverHighlight.frame = contentView.bounds.insetBy(dx: -borderPadding, dy: -borderPadding)
+        highlightMask.frame = hoverHighlight.bounds
         if width > 0.8, height > 0.8 {
             reflectionMask.path = CGPath(roundedRect: contentView.bounds,
                                          cornerWidth: height / 2, cornerHeight: height / 2, transform: nil)
-            highlightMask.path = CGPath(roundedRect: contentView.bounds.insetBy(dx: 0.4, dy: 0.4),
-                                        cornerWidth: height / 2 - 0.4,
-                                        cornerHeight: height / 2 - 0.4, transform: nil)
+            restingBorder = borderPath(in: highlightMask.bounds)
+            highlightMask.path = restingBorder
         } else {
             reflectionMask.path = nil
+            restingBorder = nil
             highlightMask.path = nil
         }
         laidOutFrame = frame
@@ -1663,15 +1790,15 @@ private final class StatusItemGlassView: NSView {
                                 from: NSValue(point: NSPoint(x: oldWidth / 2, y: height / 2)),
                                 to: backgroundImageView.layer.map { NSValue(point: $0.position) })
             }
-            animateGeometry(hoverHighlight, keyPath: "bounds", from: NSValue(rect: oldRect),
+            let oldHighlightRect = NSRect(x: 0, y: 0, width: oldWidth + 2 * borderPadding, height: height + 2 * borderPadding)
+            animateGeometry(hoverHighlight, keyPath: "bounds", from: NSValue(rect: oldHighlightRect),
                             to: NSValue(rect: hoverHighlight.bounds))
-            animateGeometry(highlightMask, keyPath: "bounds", from: NSValue(rect: oldRect),
+            animateGeometry(highlightMask, keyPath: "bounds", from: NSValue(rect: oldHighlightRect),
                             to: NSValue(rect: highlightMask.bounds))
             animateGeometry(highlightMask, keyPath: "position",
-                            from: NSValue(point: NSPoint(x: oldWidth / 2, y: height / 2)),
+                            from: NSValue(point: NSPoint(x: oldHighlightRect.midX, y: oldHighlightRect.midY)),
                             to: NSValue(point: highlightMask.position))
-            let oldBorder = CGPath(roundedRect: oldRect.insetBy(dx: 0.4, dy: 0.4),
-                                   cornerWidth: height / 2 - 0.4, cornerHeight: height / 2 - 0.4, transform: nil)
+            let oldBorder = borderPath(in: oldHighlightRect)
             animateGeometry(highlightMask, keyPath: "path", from: oldBorder, to: highlightMask.path)
             animateGeometry(hoverReflection, keyPath: "bounds", from: NSValue(rect: oldRect),
                             to: NSValue(rect: hoverReflection.bounds))

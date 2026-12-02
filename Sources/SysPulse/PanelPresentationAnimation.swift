@@ -9,6 +9,7 @@ final class PanelPresentationAnimation {
     private weak var popover: NSPopover?
     private let restingFrame: NSRect
     private let entryHeight: CGFloat
+    private let exitHeight: CGFloat
     private let restingContentSize: NSSize
     private let originalAlpha: CGFloat
     private weak var contentController: PanelContentController?
@@ -20,6 +21,7 @@ final class PanelPresentationAnimation {
     private var progress: CGFloat = 1
     private var sourceProgress: CGFloat = 1
     private var targetProgress: CGFloat = 1
+    private var sourceOpacity: CGFloat = 1
     private var link: CADisplayLink?
     private var startTimestamp: CFTimeInterval = 0
     private var duration: CFTimeInterval = 0.22
@@ -42,13 +44,14 @@ final class PanelPresentationAnimation {
         let bodyHeight = contentController?.naturalContentSize.height ?? size.height
         let chromeHeight = max(window.frame.height - bodyHeight, 0)
         entryHeight = min(window.frame.height, chromeHeight + 96)
+        exitHeight = min(window.frame.height * 0.45, chromeHeight + 20)
         accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil, queue: .main) { [weak self] _ in
                 guard let self, self.link != nil,
                       NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
                 if self.targetProgress == 1 {
-                    self.apply(progress: 1)
+                    self.apply(progress: 1, opacity: 1)
                 } else {
                     self.window?.alphaValue = 0
                 }
@@ -65,7 +68,7 @@ final class PanelPresentationAnimation {
 
     func open(completion: @escaping () -> Void) {
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            apply(progress: 0)
+            apply(progress: 0, opacity: 0)
         } else {
             window?.alphaValue = originalAlpha
         }
@@ -84,7 +87,7 @@ final class PanelPresentationAnimation {
 
     func close(completion: @escaping () -> Void) {
         // 面板已展开时先停一拍。打开到一半反向时立即接着当前姿态收起。
-        run(to: 0, duration: 0.24, delay: link == nil ? 0.05 : 0, completion: completion)
+        run(to: 0, duration: 0.27, delay: link == nil ? 0.05 : 0, completion: completion)
     }
 
     private func run(to target: CGFloat, duration: CFTimeInterval, delay: CFTimeInterval = 0,
@@ -96,14 +99,12 @@ final class PanelPresentationAnimation {
             completion()
             return
         }
-        let distance = restingFrame.height - entryHeight
-        if distance > 0 {
-            progress = min(max((window.frame.height - entryHeight) / distance, 0), 1)
-        }
+        // 反向沿用已提交的两项进度，保留当前收束高度和宽度。
         sourceProgress = progress
         targetProgress = target
         sourceContraction = contraction
         targetContraction = target == 0 ? 1 : 0
+        sourceOpacity = originalAlpha > 0 ? window.alphaValue / originalAlpha : 1
         // 中途反向不退回起点，也不把很短的余程挤成一两帧。
         self.duration = max(duration * sqrt(abs(target - progress)), 0.10)
         self.completion = completion
@@ -117,11 +118,15 @@ final class PanelPresentationAnimation {
         link.add(to: .main, forMode: .common)
     }
 
-    private func apply(progress: CGFloat, contraction: CGFloat = 0) {
+    private func visibleHeight(progress: CGFloat, contraction: CGFloat) -> CGFloat {
+        entryHeight + (restingFrame.height - entryHeight) * progress - (entryHeight - exitHeight) * contraction
+    }
+
+    private func apply(progress: CGFloat, contraction: CGFloat = 0, opacity: CGFloat) {
         guard let window else { return }
         self.progress = progress
         self.contraction = contraction
-        let height = entryHeight + (restingFrame.height - entryHeight) * progress
+        let height = visibleHeight(progress: progress, contraction: contraction)
         let widthScale = 1 - 0.12 * contraction
         let top = restingFrame.maxY + maximumLift * contraction
         let frame = NSRect(x: contractionAnchorX + (restingFrame.minX - contractionAnchorX) * widthScale,
@@ -129,8 +134,7 @@ final class PanelPresentationAnimation {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         window.setFrame(frame, display: false)
-        // 仅首尾约两三帧衔接可见性；大部分下拉 / 回收保持完全可见。
-        window.alphaValue = originalAlpha * min(max(progress / 0.10, 0), 1)
+        window.alphaValue = originalAlpha * opacity
         CATransaction.commit()
     }
 
@@ -143,8 +147,19 @@ final class PanelPresentationAnimation {
         // 从收起端打开时立即推进，避免缓入和透明度叠加成等待感；关闭与反向仍平滑衔接。
         let isInitialOpening = sourceProgress <= 0.001 && targetProgress == 1
         let eased = isInitialOpening ? 1 - (1 - t) * (1 - t) : t * t * (3 - 2 * t)
-        apply(progress: t >= 1 ? targetProgress : sourceProgress + (targetProgress - sourceProgress) * eased,
-              contraction: t >= 1 ? targetContraction : sourceContraction + (targetContraction - sourceContraction) * eased)
+        let progress = t >= 1 ? targetProgress : sourceProgress + (targetProgress - sourceProgress) * eased
+        let contraction = t >= 1 ? targetContraction : sourceContraction + (targetContraction - sourceContraction) * eased
+        let height = visibleHeight(progress: progress, contraction: contraction)
+        let opacity: CGFloat
+        if targetProgress == 0 {
+            // 收起时玻璃保持可见，直到下沿接近菜单栏；中途反向也不会突然变亮。
+            opacity = min(sourceOpacity, max(0, (height - exitHeight) / 48))
+        } else {
+            let gainedHeight = height - visibleHeight(progress: sourceProgress, contraction: sourceContraction)
+            let fadeDistance = max(1, (restingFrame.height - entryHeight) * 0.10)
+            opacity = t >= 1 ? 1 : min(1, sourceOpacity + max(0, gainedHeight) / fadeDistance)
+        }
+        apply(progress: progress, contraction: contraction, opacity: opacity)
         guard self.link === link else { return }
         if t >= 1 { finish() }
     }

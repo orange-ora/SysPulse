@@ -5,17 +5,17 @@
 原生 Swift + SwiftUI，无第三方依赖、无网络请求、不收集数据。常驻菜单栏，不占程序坞。
 
 <p align="center">
-  <img src="docs/panel-v1.5.3.png" width="360" alt="第一页：SysPulse v1.5.3 指标面板，清透玻璃、指标卡片与更新后的读数">
-  <img src="docs/settings-v1.5.3.png" width="360" alt="第二页：SysPulse v1.5.3 显示与外观设置，选中滑块和默认 89% 通透度">
+  <img src="docs/panel-v1.5.4.png" width="360" alt="第一页：SysPulse v1.5.4 指标面板，清透玻璃、指标卡片与更新后的读数">
+  <img src="docs/settings-v1.5.4.png" width="360" alt="第二页：SysPulse v1.5.4 显示与外观设置，选中滑块和默认 89% 通透度">
 </p>
 
-左图为 **第一页 · 指标面板**，右图为 **第二页 · 显示与外观**。截图来自 v1.5.3 的原生窗口，使用隔离偏好、实时采样与受控背景。读数和玻璃透出的背景随机器与时间变化。
+左图为 **第一页 · 指标面板**，右图为 **第二页 · 显示与外观**。截图来自 v1.5.4 的原生窗口，使用隔离偏好、实时采样与受控背景。读数和玻璃透出的背景随机器与时间变化。
 
-**v1.5.3（2026-12-01）** 改进面板的玻璃层次、卡片偏转、文字对比度和设置控件，默认通透度为 89%。完全展开的面板会在收起前停约 50 毫秒。详见 [更新记录](<CHANGELOG.md>) 和 [本版更新报告](<docs/UPDATE-v1.5.3.md>)。
+**v1.5.4（2026-12-03）** 为菜单栏星点加入流动水纹，鼠标靠近胶囊时带动附近的边缘亮线。面板向上收进菜单栏，卡片玻璃中心更清透。详见 [更新记录](<CHANGELOG.md>) 和 [本版更新报告](<docs/UPDATE-v1.5.4.md>)。
 
 ## 下载与安装
 
-**[下载 SysPulse-1.5.3.dmg](https://github.com/orange-ora/SysPulse/releases/download/v1.5.3/SysPulse-1.5.3.dmg)** · [所有版本](https://github.com/orange-ora/SysPulse/releases) · [SHA-256 校验文件](https://github.com/orange-ora/SysPulse/releases/download/v1.5.3/SysPulse-1.5.3.dmg.sha256)
+**[下载 SysPulse-1.5.4.dmg](https://github.com/orange-ora/SysPulse/releases/download/v1.5.4/SysPulse-1.5.4.dmg)** · [所有版本](https://github.com/orange-ora/SysPulse/releases) · [SHA-256 校验文件](https://github.com/orange-ora/SysPulse/releases/download/v1.5.4/SysPulse-1.5.4.dmg.sha256)
 
 支持 **macOS 14.0+、Apple Silicon 和 Intel**，安装包包含 `arm64` 与 `x86_64` 两种架构，正常运行不需要 Rosetta。
 
@@ -39,14 +39,14 @@
 - **机器信息彩蛋**：连续点击机器信息栏六下，小电脑轻跳并出现星星和“今天也在努力运行 ✦”；短暂显示后恢复真实信息，不改动指标或设置。
 
 <p align="center">
-  <img src="docs/memory-detail-v1.5.3.png" width="360" alt="SysPulse v1.5.3 内存详情展开后的原生面板">
+  <img src="docs/memory-detail-v1.5.4.png" width="360" alt="SysPulse v1.5.4 内存详情展开后的原生面板">
 </p>
 
 详情示例展示内存压力、用量与交换分区。右上角圆形按钮可以收起明细。
 
 曲线保留 **60 个采样点**，跨度随刷新周期变化；默认 2 秒刷新时约为 2 分钟。百分比曲线使用固定 0–100% 量程，网络曲线按当前量级显示。
 
-面板打开时延迟加载隐藏详情，完全展开后，点击收起会先停约 50 毫秒，再收束外层窗口。内部正文保持自然尺寸。本机再次打开的同步准备从约 65–73 ms 降至 53–61 ms；首次打开仍有约 200 ms 初始化开销，测量方法及边界见 [v1.5.0 响应说明](<docs/UPDATE-v1.5.0.md#打开面板的响应>)。
+面板打开时延迟加载隐藏详情，完全展开后，点击收起会先停约 50 毫秒，再以上沿为锚向上收束，下沿靠近菜单栏时淡出。内部正文保持自然尺寸。本机再次打开的同步准备从约 65–73 ms 降至 53–61 ms；首次打开仍有约 200 ms 初始化开销，测量方法及边界见 [v1.5.0 响应说明](<docs/UPDATE-v1.5.0.md#打开面板的响应>)。
 
 ## 显示与外观
 
@@ -89,12 +89,12 @@ macOS 26+ 使用原生 **Liquid Glass**，高通透时直接显示系统弹窗�
 | 无背景 | 普通读数，无持续背景重绘 | ![无背景菜单栏实拍](<docs/effect-off.png>) |
 | 流光 | 缓慢横移的三色光带 | ![流光菜单栏原有实拍](<docs/effect-glow.png>) |
 | 光晕 | 多个彩色光斑独立游走，兼容旧“漫散射”存值 | ![光晕菜单栏原有实拍](<docs/effect-diffuse.png>) |
-| 星点 | 通透水蓝与淡紫玻璃，金白微星独立散动，金丝和彩丝轻作挑染 | ![星点背景单行渲染预览](<docs/menubar-stars-v1.5.0.png>) |
+| 星点 | 通透玻璃中流动的水纹与金白微粒 | ![星点背景单行渲染预览](<docs/menubar-stars-v1.5.4.png>) |
 
-无背景、流光与光晕保留原有实拍图；v1.5.0 加强了流光与光晕配色。星点图为受控底色上的生产渲染预览，**不是原生菜单栏截图**，实际玻璃透色随桌面背景和系统外观变化。
+无背景、流光与光晕保留原有实拍图；v1.5.0 加强了流光与光晕配色。星点图在受控底色上使用应用的渲染代码生成，实际菜单栏的玻璃透色随桌面背景和系统外观变化。
 
 <p align="center">
-  <img src="docs/menubar-stars-compact-v1.5.0.png" width="240" alt="星点背景双行渲染预览（v1.5.0）">
+  <img src="docs/menubar-stars-compact-v1.5.4.png" width="240" alt="星点背景双行渲染预览（v1.5.4）">
 </p>
 
 <details>
@@ -166,7 +166,7 @@ cd SysPulse
 
 ## 已有验证与开发工具
 
-v1.5.3 发布回归覆盖指标采样、偏好、菜单栏、面板开合、原生交互和打包。验证结果见 [本版更新报告](<docs/UPDATE-v1.5.3.md>)。历史版本的验证范围见 [更新记录](<CHANGELOG.md>)。
+v1.5.4 发布回归覆盖指标采样、偏好、菜单栏、面板开合、原生交互和打包。验证结果见 [本版更新报告](<docs/UPDATE-v1.5.4.md>)。历史版本的验证范围见 [更新记录](<CHANGELOG.md>)。
 
 开发者可执行以下工具重现相应回归：
 

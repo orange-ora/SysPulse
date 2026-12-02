@@ -9,7 +9,7 @@ app.setActivationPolicy(.accessory)
 let releaseScreenshotsMode = CommandLine.arguments.contains("--release-screenshots")
 let interactiveMode = !releaseScreenshotsMode && CommandLine.arguments.contains("--interactive")
 let materialStudyMode = CommandLine.arguments.contains("--material-study")
-let detailOnlyMode = !releaseScreenshotsMode && ["--iridescent-film-only", "--presentation-only", "--detail-only", "--detail-idle-only", "--detail-mid-only", "--detail-handoff-only", "--detail-jump-only", "--chrome-hover-only", "--slider-only"].contains { CommandLine.arguments.contains($0) }
+let detailOnlyMode = !releaseScreenshotsMode && ["--iridescent-film-only", "--presentation-only", "--detail-only", "--detail-idle-only", "--detail-mid-only", "--detail-handoff-only", "--detail-jump-only", "--detail-close-hover-only", "--chrome-hover-only", "--slider-only"].contains { CommandLine.arguments.contains($0) }
 let outputArgument = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("--") }
 let output = URL(fileURLWithPath: outputArgument ?? "build/panel-preview")
 if !interactiveMode {

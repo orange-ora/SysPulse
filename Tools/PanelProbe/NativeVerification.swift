@@ -607,7 +607,7 @@ private func controllerChecks() async {
 private func verifyFilmDuringPresentation(_ name: String, controller: StatusItemController,
                                          button: NSStatusBarButton, popover: NSPopover,
                                          film: NSImageView, glyphs: NSImageView, interrupt: Bool = false) async {
-    // 10ms asynchronous samples yield to the real display link and 10fps particle timer.
+    // 10ms asynchronous samples yield to the real display link and menu bar effect timer.
     // The isolated metric sampler is paused so the letter mask stays identical throughout.
     let initialGlyphs = glyphs.image
     let initialGlyphPixels = nativeGlyphPixels(initialGlyphs)
@@ -683,8 +683,10 @@ private func verifyFilmDuringPresentation(_ name: String, controller: StatusItem
     fflush(stdout)
     check(activeSamples >= 3 && (activeHeights.max() ?? 0) - (activeHeights.min() ?? 0) > 20,
           "iridescent \(name) exercises a real animated native-window transition")
+    let effectTimer: Timer? = reflected(controller, "effectTimer")
+    let minimumFrameSpan = (effectTimer?.timeInterval ?? 0.1) * 0.65
     let repeatedOpeningFrames = name != "open" || (pixelUpdateTimes.count >= 2 &&
-        pixelUpdateTimes.last! - pixelUpdateTimes.first! >= 0.06)
+        pixelUpdateTimes.last! - pixelUpdateTimes.first! >= minimumFrameSpan)
     // A short native close can span only one timer tick; opening must exclude one-off setup redraws.
     check(!updateTimes.isEmpty && !pixelUpdateTimes.isEmpty && repeatedOpeningFrames &&
           samples.filter { $0["presentationActive"] as! Bool }.allSatisfy { $0["foregroundCached"] as! Bool },
@@ -750,7 +752,8 @@ private func verifyStatusHover(_ glass: NSView, reduced: Bool = false) async {
     check(CATransform3DEqualToTransform(right, layer.transform) && glyphs.image === foreground &&
           glass.bounds == bounds && glass.hitTest(NSPoint(x: bounds.midX, y: bounds.midY)) == nil,
           tag + " frame ticks preserve held tilt, cached foreground and native button hit geometry")
-    guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [],
+    let outside = glass.convert(NSPoint(x: bounds.midX, y: bounds.minY - 24), to: nil)
+    guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: outside, modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, eventNumber: 1, clickCount: 0, pressure: 0) else { fail("hover exit event") }
     glass.mouseExited(with: event)
@@ -1557,6 +1560,24 @@ func runFocusedDetailChecks(completion: @escaping () -> Void) {
             if CommandLine.arguments.contains("--slider-only") {
                 await verifySliderOnly(tag.replacingOccurrences(of: "detail-", with: "slider-"),
                                        reduced: reduced, opaque: opaque, panel: panel, host: host)
+                previewPopover.close()
+                continue
+            }
+            if CommandLine.arguments.contains("--detail-close-hover-only") {
+                click(host, NSPoint(x: 80, y: 120))
+                await settle(0.5)
+                guard panel.naturalContentSize.height > overview + 40,
+                      let detailHost = allViews(host).first(where: { $0.identifier?.rawValue == "panel.detail.host" }) else {
+                    fail(tag + " detail close hover fixture")
+                }
+                let point = host.convert(NSPoint(x: detailHost.bounds.maxX - 22,
+                    y: detailHost.isFlipped ? detailHost.bounds.minY + 22 : detailHost.bounds.maxY - 22), from: detailHost)
+                await verifyHover(tag, "detail-close", at: point,
+                                  region: NSRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24),
+                                  quiet: NSRect(x: 42, y: point.y - 6, width: 100, height: 12), host: host)
+                clickActualDetailClose(tag + "-hover", panel: panel, host: host)
+                await settle(0.5)
+                check(abs(panel.naturalContentSize.height - overview) < 0.5, tag + " close button restores collapsed detail")
                 previewPopover.close()
                 continue
             }
