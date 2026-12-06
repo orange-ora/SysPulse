@@ -65,8 +65,14 @@ private func nativeTrackingEvent(_ view: NSView, _ point: NSPoint) {
 /// 真实指针悬停前后比较同一控件的局部像素；只断言渲染结果变化，不断言动效的具体数值。
 /// 坐标为宿主视图坐标（翻转，y 从顶部算起），与 press 的坐标体系一致。
 ///
-/// `quiet` 是同一页面上一块不受该控件影响的区域：它必须**完全不变**。
+/// `quiet` 是同一页面上一块不受该控件影响的区域。
 /// 没有这条对照，`diff > 0` 可能只是整页重绘、光标闪烁或别的控件在动。
+private var nativeGlassPixelTolerance: Double {
+    // 原生玻璃重新采样时，允许远处区域平均每通道不到 0.064 个 8-bit 色阶的变化。
+    if #available(macOS 26.0, *), !probeReducedTransparency { return 0.00025 }
+    return 0
+}
+
 @MainActor
 private func verifyHover(_ tag: String, _ name: String, at point: NSPoint, region: NSRect,
                          quiet: NSRect, host: NSView) async {
@@ -87,11 +93,12 @@ private func verifyHover(_ tag: String, _ name: String, at point: NSPoint, regio
     let quietDiff = difference(neutral, hovered, rect: quiet, size: host.bounds.size)
     print("PIXELS \(tag) \(name): hover=\(diff) quiet=\(quietDiff)")
     check(diff > 0.0001, tag + " " + name + " actual pointer hover produces a visible change")
-    check(quietDiff == 0, tag + " " + name + " hover leaves the page's unrelated region untouched")
+    check(quietDiff <= nativeGlassPixelTolerance,
+          tag + " " + name + " hover leaves the page's unrelated region visually stationary")
     check(darkFraction(hovered, rect: region, size: host.bounds.size) < 0.10,
           tag + " " + name + " hover preserves a light glass surface without black compositing blocks")
     hover(host, NSPoint(x: -20, y: 390))
-    // 齿轮自身回转为 0.42s；边缘弹簧回落也必须先结束，再比较静止图像。
+    // 等图标与切边的弹簧回落后，再比较静止图像。
     await settle(0.55)
     let restored = bodyBitmap(host, name: tag + "-" + name + "-restored")
     let restoreDiff = difference(neutral, restored, rect: comparisonRegion, size: host.bounds.size)
@@ -125,8 +132,10 @@ private func verifyMagneticEdges(_ tag: String, reduced: Bool, panel: PanelConte
         let rendered = bodyBitmap(host, name: tag + "-magnet-" + name)
         check(darkFraction(rendered, rect: region, size: bounds.size) < 0.10,
               tag + " magnetic " + name + " keeps native glass free of black blocks")
-        check(difference(idle, rendered, rect: quiet, size: bounds.size) == 0,
-              tag + " magnetic " + name + " leaves neighboring cards unchanged")
+        let quietDiff = difference(idle, rendered, rect: quiet, size: bounds.size)
+        print("MAGNET-QUIET \(tag) \(name): \(quietDiff)")
+        check(quietDiff <= nativeGlassPixelTolerance,
+              tag + " magnetic " + name + " leaves neighboring cards visually stationary")
         check(difference(idle, rendered, rect: region, size: bounds.size) > 0.0001,
               tag + " magnetic " + name + " actually activates hover within the visible card edge")
         if let first {
@@ -156,73 +165,45 @@ private func verifyMagneticEdges(_ tag: String, reduced: Bool, panel: PanelConte
           tag + " magnetic card edge click can collapse detail again")
 }
 
-// 只取深色文字的重心，避免把移动的浅色反光误判成内容偏转。
-private func inkCenterX(_ bitmap: NSBitmapImageRep, rect: NSRect, size: NSSize) -> Double {
-    let sx = Double(bitmap.pixelsWide) / size.width
-    let sy = Double(bitmap.pixelsHigh) / size.height
-    var weight = 0.0
-    var weightedX = 0.0
-    for y in max(0, Int(rect.minY * sy))..<min(bitmap.pixelsHigh, Int(rect.maxY * sy)) {
-        for x in max(0, Int(rect.minX * sx))..<min(bitmap.pixelsWide, Int(rect.maxX * sx)) {
-            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-            let ink = max(0, 0.65 - max(color.redComponent, max(color.greenComponent, color.blueComponent)))
-            weight += ink
-            weightedX += ink * (Double(x) + 0.5) / sx
-        }
-    }
-    guard weight > 1 else { fail("chrome hover crop must contain readable text") }
-    return weightedX / weight
-}
-
 @MainActor
-private func verifyChromeHover(_ tag: String, reduced: Bool, panel: PanelContentController, host: NSView) async {
+private func verifyOverviewControls(_ tag: String, panel: PanelContentController, host: NSView) async {
     let bounds = host.bounds
     let natural = panel.naturalContentSize
-    for (name, card, ink) in [
-        ("header", NSRect(x: 14, y: 14, width: 332, height: 41.5), NSRect(x: 34, y: 15, width: 180, height: 22)),
-        ("footer", NSRect(x: 14, y: bounds.height - 35, width: 332, height: 32), NSRect(x: 36, y: bounds.height - 33.5, width: 230, height: 28))
+    let footerY = bounds.height - 28.5
+    let togglesY = bounds.height - 81
+    hover(host, NSPoint(x: -20, y: 390))
+    await settle(0.55)
+    let idle = bodyBitmap(host, name: tag + "-overview-controls-idle")
+    for (name, point, region) in [
+        ("header", NSPoint(x: 248, y: 37), NSRect(x: 14, y: 14, width: 332, height: 56)),
+        ("footer", NSPoint(x: 230, y: footerY), NSRect(x: 14, y: footerY - 14, width: 332, height: 28))
     ] {
-        hover(host, NSPoint(x: -20, y: 390))
-        await settle(0.55)
-        let idle = bodyBitmap(host, name: tag + "-" + name + "-idle")
-        hover(host, NSPoint(x: card.minX + 4, y: card.midY))
-        await settle(0.55)
-        let left = bodyBitmap(host, name: tag + "-" + name + "-left")
-        hover(host, NSPoint(x: card.maxX - 4, y: card.midY))
-        await settle(0.55)
-        let right = bodyBitmap(host, name: tag + "-" + name + "-right")
-        for sample in 0..<3 {
-            await settle(0.12)
-            let held = bodyBitmap(host, name: tag + "-" + name + "-held-\(sample)")
-            let heldShift = inkCenterX(held, rect: ink, size: bounds.size) - inkCenterX(right, rect: ink, size: bounds.size)
-            print("CHROME-HOLD \(tag) \(name) \(sample): shift=\(heldShift)")
-            check(abs(heldShift) < 0.1,
-                  tag + " " + name + " stationary pointer keeps foreground still \(sample)")
-        }
-        let control = name == "header" ? NSRect(x: 318, y: 11, width: 30, height: 30) : NSRect(x: 292, y: bounds.height - 27.5, width: 54, height: 20)
-        check(darkFraction(right, rect: control, size: bounds.size) < 0.10,
-              tag + " " + name + " child glass button remains readable")
-        let shift = inkCenterX(right, rect: ink, size: bounds.size) - inkCenterX(left, rect: ink, size: bounds.size)
-        print("CHROME-MOTION \(tag) \(name): foreground shift=\(shift)pt idle=\(inkCenterX(idle, rect: ink, size: bounds.size)) left=\(inkCenterX(left, rect: ink, size: bounds.size)) right=\(inkCenterX(right, rect: ink, size: bounds.size))")
-        check(abs(shift) <= (reduced ? 0.1 : 1),
-              tag + " " + name + (reduced ? " holds foreground still with Reduce Motion" : " keeps foreground displacement within the shared subtle card motion"))
-        let region = card.insetBy(dx: -3, dy: -3)
-        let directionalChange = difference(left, right, rect: region, size: bounds.size)
-        check(reduced ? directionalChange < 0.002 : directionalChange > 0.0001,
-              tag + " " + name + " renders the shared card directional response")
-        check(darkFraction(left, rect: region, size: bounds.size) < 0.10 && darkFraction(right, rect: region, size: bounds.size) < 0.10,
-              tag + " " + name + " keeps shared glass and child controls free of black blocks")
-        let quiet = NSRect(x: 210, y: 260, width: 60, height: 30)
-        check(difference(idle, left, rect: quiet, size: bounds.size) == 0 && difference(idle, right, rect: quiet, size: bounds.size) == 0,
-              tag + " " + name + " leaves other cards stationary")
-        hover(host, NSPoint(x: -20, y: 390))
-        await settle(0.55)
-        let restored = bodyBitmap(host, name: tag + "-" + name + "-restored")
-        check(difference(idle, restored, rect: region, size: bounds.size) < 0.002,
-              tag + " " + name + " returns to its original aligned rendering")
-        check(host.bounds == bounds && panel.naturalContentSize == natural,
-              tag + " " + name + " retains layout and hit bounds during hover")
+        hover(host, point)
+        await settle(0.5)
+        let hovered = bodyBitmap(host, name: tag + "-" + name + "-blank-hover")
+        check(difference(idle, hovered, rect: region, size: bounds.size) <= nativeGlassPixelTolerance,
+              tag + " " + name + " blank space stays flat and still on hover")
     }
+
+    let quiet = NSRect(x: 30, y: 160, width: 60, height: 34)
+    await verifyHover(tag, "gear", at: NSPoint(x: 324, y: 43),
+                      region: NSRect(x: 305, y: 24, width: 38, height: 38), quiet: quiet, host: host)
+    await verifyHover(tag, "refresh", at: NSPoint(x: 77, y: footerY),
+                      region: NSRect(x: 17, y: footerY - 12, width: 137, height: 24), quiet: quiet, host: host)
+    await verifyHover(tag, "quit", at: NSPoint(x: 324, y: footerY),
+                      region: NSRect(x: 292, y: footerY - 12, width: 54, height: 24), quiet: quiet, host: host)
+    await verifyHover(tag, "menu-network", at: NSPoint(x: 89, y: togglesY),
+                      region: NSRect(x: 62, y: togglesY - 11, width: 63, height: 22),
+                      quiet: NSRect(x: 136, y: togglesY - 11, width: 61, height: 22), host: host)
+    let wasShown = preferences.showNetwork
+    click(host, NSPoint(x: 89, y: togglesY))
+    await settle()
+    check(preferences.showNetwork != wasShown, tag + " shared track network button changes its preference")
+    click(host, NSPoint(x: 89, y: togglesY))
+    await settle()
+    check(preferences.showNetwork == wasShown, tag + " same button restores the preference")
+    check(host.bounds == bounds && panel.naturalContentSize == natural,
+          tag + " overview controls retain layout during hover and toggle")
 }
 
 @MainActor
@@ -401,6 +382,11 @@ private final class PresentationLatencyClock {
 }
 
 /// 只观察生产控制器；10ms 样本记录模型窗口状态，不强制布局、绘制或停止采样。
+private func hasNeutralTransform(_ layer: CALayer) -> Bool {
+    CATransform3DIsIdentity(layer.transform) &&
+        CATransform3DIsIdentity(layer.presentation()?.transform ?? layer.transform)
+}
+
 @MainActor
 private func measuredControllerOpening(_ name: String, controller: StatusItemController,
                                        button: NSStatusBarButton, popover: NSPopover,
@@ -417,9 +403,13 @@ private func measuredControllerOpening(_ name: String, controller: StatusItemCon
     let sampler: SystemMonitor? = reflected(controller, "monitor")
     let metricTimer: Timer? = sampler.flatMap { reflected($0, "timer", as: Timer.self) }
     let effectTimer: Timer? = reflected(controller, "effectTimer")
+    guard let glass: NSView = reflected(controller, "statusGlassView"), let menuLayer = glass.layer else {
+        fail("production menu capsule layer")
+    }
     let shared = Preferences.shared
     var samples: [[String: Double]] = [["milliseconds": 0, "shown": 0, "alpha": 0, "height": 0,
-                                        "width": 0, "top": 0, "presentationActive": 0, "animating": 0]]
+                                        "width": 0, "top": 0, "presentationActive": 0, "animating": 0,
+                                        "menuTransformIsIdentity": hasNeutralTransform(menuLayer) ? 1 : 0]]
     var firstPositiveAlpha: Double?
     var firstNearOpaqueAlpha: Double?
     var firstActiveAnimation: Double?
@@ -449,7 +439,8 @@ private func measuredControllerOpening(_ name: String, controller: StatusItemCon
         samples.append(["milliseconds": now, "shown": shown ? 1 : 0, "alpha": alpha,
                         "height": window?.frame.height ?? 0, "width": window?.frame.width ?? 0,
                         "top": window?.frame.maxY ?? 0, "presentationActive": animation == nil ? 0 : 1,
-                        "animating": animating ? 1 : 0])
+                        "animating": animating ? 1 : 0,
+                        "menuTransformIsIdentity": hasNeutralTransform(menuLayer) ? 1 : 0])
     }
     // 保留原来的 32 帧几何观察；只有未完成时才延长观察，超时只记录而不作时间断言。
     for _ in 0..<32 {
@@ -496,6 +487,9 @@ private func measuredControllerOpening(_ name: String, controller: StatusItemCon
 
 @MainActor
 private func controllerChecks() async {
+    let originalAppearance = app.appearance
+    app.appearance = NSAppearance(named: .darkAqua)
+    defer { app.appearance = originalAppearance }
     // Preferences.shared uses runner's CFFIXED_USER_HOME, not the installed app's preferences.
     let shared = Preferences.shared
     shared.resetDisplaySettings()
@@ -516,13 +510,20 @@ private func controllerChecks() async {
         check(popover.isShown, "production controller " + (reduced ? "reduced" : "normal") + " actual status action opens native popover")
         guard let panel = popover.contentViewController as? PanelContentController,
               let window = panel.view.window else { fail("production full-window content container") }
+        check(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua &&
+              panel.view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua,
+              "production window material and hosted content use Aqua under a dark app appearance")
         check(popover.hasFullSizeContent && panel.view.subviews.contains(where: { $0 is NSHostingView<PanelWindowSurface> }),
               "production controller uses one full-size native window surface")
         check(abs(panel.naturalContentSize.width - 360) < 0.01 && abs(window.frame.width - 386) < 1,
               "production controller actual body and safe-area window widths")
+        check(opening.allSatisfy { $0["menuTransformIsIdentity"] == 1 },
+              "production opening keeps the menu capsule at its resting shape")
         if !reduced {
             check((opening.map { $0["height"]! }.min() ?? .infinity) < window.frame.height - 100,
                   "normal production opening changes real native window height")
+            check((opening.map { $0["height"]! }.max() ?? 0) > window.frame.height + 1,
+                  "normal production opening rebounds once past the natural window height")
             check((opening.map { $0["top"]! }.max() ?? 0) - (opening.map { $0["top"]! }.min() ?? 0) < 1,
                   "normal production opening stays pinned to top/menu anchor")
         } else {
@@ -536,25 +537,28 @@ private func controllerChecks() async {
         }
         let originalDocumentSize = document.frame.size
         var documentStaysRigid = true
+        guard let glass: NSView = reflected(controller, "statusGlassView"), let menuLayer = glass.layer else {
+            fail("production menu capsule layer")
+        }
         button.performClick(nil)
         var closing: [[String: Double]] = []
-        var receiptSeen = false
-        for _ in 0..<34 {
-            closing.append(["width": window.frame.width, "height": window.frame.height, "alpha": window.alphaValue])
+        for _ in 0..<44 {
+            closing.append(["width": window.frame.width, "height": window.frame.height, "alpha": window.alphaValue,
+                            "menuTransformIsIdentity": hasNeutralTransform(menuLayer) ? 1 : 0])
             documentStaysRigid = documentStaysRigid && document.frame.size == originalDocumentSize &&
                 CATransform3DIsIdentity(documentLayer.transform) &&
                 CATransform3DIsIdentity(documentLayer.presentation()?.transform ?? documentLayer.transform)
-            receiptSeen = receiptSeen || button.layer?.animation(forKey: "panel.receipt") != nil
             await settle(0.01)
         }
         check(documentStaysRigid, "production close keeps document at natural size without model or presentation deformation")
         check(!popover.isShown, "production controller " + (reduced ? "reduced" : "normal") + " closes native popover")
+        check(closing.allSatisfy { $0["menuTransformIsIdentity"] == 1 },
+              "production close keeps the menu capsule at its resting shape during and after closing")
         if !reduced {
             check((closing.map { $0["height"]! }.min() ?? .infinity) < originalFrame.height - 100,
                   "normal production close contracts actual native window height")
             check((closing.map { $0["width"]! }.min() ?? .infinity) < originalFrame.width - 20,
                   "normal production close contracts actual native window width")
-            check(receiptSeen, "normal close completion installs actual menu receipt animation")
             // 收束期间再次用原状态按钮触发重开，确认真实窗口可恢复。
             _ = await measuredControllerOpening("normal-repeated-1", controller: controller, button: button, popover: popover)
             button.performClick(nil)
@@ -570,10 +574,8 @@ private func controllerChecks() async {
             } else { fail("reopened window") }
             button.performClick(nil)
             await settle(0.60)
-        } else {
-            check(!receiptSeen, "reduced close omits menu receipt spatial animation")
         }
-        try! JSONSerialization.data(withJSONObject: ["opening": opening, "closing": closing, "receiptObserved": receiptSeen],
+        try! JSONSerialization.data(withJSONObject: ["opening": opening, "closing": closing],
                                     options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent(reduced ? "controller-reduced-animation.json" : "controller-normal-animation.json"))
     }
@@ -708,20 +710,42 @@ private func verifyStatusHover(_ glass: NSView, reduced: Bool = false) async {
     let tag = reduced ? "reduced liquid star glass" : "liquid star glass"
     let enabled: Bool = reflected(glass, "hoverEnabled") ?? false
     check(enabled && !glass.trackingAreas.isEmpty, tag + " installs active native mouse tracking")
-    nativeTrackingEvent(glass, NSPoint(x: bounds.width * 0.25, y: bounds.height * 0.25))
-    await settle(0.25)
-    let left = layer.transform
-    nativeTrackingEvent(glass, NSPoint(x: bounds.width * 0.75, y: bounds.height * 0.75))
-    await settle(0.25)
-    let right = layer.transform
-    let reflection: CAGradientLayer? = reflected(glass, "hoverReflection")
-    let edge: CAGradientLayer? = reflected(glass, "hoverHighlight")
-    check(reflection?.opacity == 1 && edge?.opacity == 1,
+    guard let reflection: CAGradientLayer = reflected(glass, "hoverReflection"),
+          let edge: CAGradientLayer = reflected(glass, "hoverHighlight"),
+          let mask = edge.mask as? CAShapeLayer,
+          let restingBorder: CGPath = reflected(glass, "restingBorder") else { fail("menu edge geometry") }
+    let resting = restingBorder.boundingBoxOfPath
+    let capsule = glass.convert(content.bounds, from: content)
+    nativeTrackingEvent(glass, NSPoint(x: capsule.minX + 1.5, y: capsule.midY))
+    let left = mask.path!.boundingBoxOfPath
+    let leftLight = edge.startPoint.x
+    await settle(0.22)
+    nativeTrackingEvent(glass, NSPoint(x: capsule.maxX - 1.5, y: capsule.midY))
+    let right = mask.path!.boundingBoxOfPath
+    var displayedRightEdges: [CGFloat] = []
+    var bodyRemainsLevel = true
+    for _ in 0..<34 {
+        if let path = mask.presentation()?.path {
+            displayedRightEdges.append(path.boundingBoxOfPath.maxX)
+        }
+        bodyRemainsLevel = bodyRemainsLevel && hasNeutralTransform(layer)
+        await settle(0.01)
+    }
+    check(reflection.opacity == 1 && edge.opacity == 1,
           tag + " enables its native reflection and edge highlight on hover")
-    check(reduced ? CATransform3DIsIdentity(left) && CATransform3DIsIdentity(right) :
-          !CATransform3DIsIdentity(left) && !CATransform3DIsIdentity(right) &&
-          left.m13 * right.m13 < 0 && left.m23 * right.m23 < 0,
-          tag + (reduced ? " centers both pointer directions without spatial tilt" : " reverses pitch and yaw with pointer direction"))
+    check(bodyRemainsLevel, tag + " keeps the body and lettering level throughout a left-to-right sweep")
+    check(reduced ? left == resting && right == resting && leftLight == edge.startPoint.x :
+          left.minX < resting.minX - 1 && abs(left.maxX - resting.maxX) < 0.01 &&
+          right.maxX > resting.maxX + 1 && abs(right.minX - resting.minX) < 0.01 &&
+          leftLight < 0.15 && edge.startPoint.x > 0.85,
+          tag + (reduced ? " keeps neutral edges and centered light" : " pulls only the edge nearest the pointer at each end"))
+    if !reduced {
+        let peak = displayedRightEdges.max() ?? 0
+        let settled = displayedRightEdges.last ?? 0
+        print("MENU-EDGE-SPRING resting=\(resting.maxX) target=\(right.maxX) peak=\(peak) settled=\(settled)")
+        check(peak > right.maxX + 0.07 && abs(settled - right.maxX) < 0.10,
+              tag + " visibly passes its edge target once and settles")
+    }
     func submittedPixels(_ image: CGImage?) -> Data? {
         image.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
@@ -749,19 +773,18 @@ private func verifyStatusHover(_ glass: NSView, reduced: Bool = false) async {
     check(matchesSubmittedFrame() && firstSubmitted != nil && secondSubmitted != nil &&
           (reduced ? firstSubmitted == secondSubmitted : firstSubmitted != secondSubmitted),
           tag + (reduced ? " keeps submitted background pixels static across ticks" : " submits changed star pixels across multiple frame times"))
-    check(CATransform3DEqualToTransform(right, layer.transform) && glyphs.image === foreground &&
+    check(hasNeutralTransform(layer) && mask.path!.boundingBoxOfPath == right && glyphs.image === foreground &&
           glass.bounds == bounds && glass.hitTest(NSPoint(x: bounds.midX, y: bounds.midY)) == nil,
-          tag + " frame ticks preserve held tilt, cached foreground and native button hit geometry")
+          tag + " frame ticks preserve the held edge, cached foreground and native button hit geometry")
     let outside = glass.convert(NSPoint(x: bounds.midX, y: bounds.minY - 24), to: nil)
     guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: outside, modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, eventNumber: 1, clickCount: 0, pressure: 0) else { fail("hover exit event") }
     glass.mouseExited(with: event)
-    await settle(0.30)
-    check(CATransform3DIsIdentity(layer.transform) &&
-          CATransform3DIsIdentity(layer.presentation()?.transform ?? layer.transform) &&
-          reflection?.opacity == 0 && edge?.opacity == 0,
-          tag + " pointer exit restores neutral transform and removes highlights")
+    await settle(0.40)
+    check(hasNeutralTransform(layer) && mask.path!.boundingBoxOfPath == resting &&
+          reflection.opacity == 0 && edge.opacity == 0,
+          tag + " pointer exit restores neutral edges and removes highlights")
 }
 
 @MainActor
@@ -876,7 +899,7 @@ private func verifyNativeBackgroundSwitching(controller: StatusItemController, b
         return root.superview == nil && root.trackingAreas.isEmpty &&
             (reflection?.opacity ?? 0) == 0 && (edge?.opacity ?? 0) == 0 &&
             CATransform3DIsIdentity(glyphs?.superview?.layer?.transform ?? CATransform3DIdentity)
-    }, "returning to liquid glass leaves no active reflection or tilt on detached roots")
+    }, "returning to liquid glass leaves no active reflection or deformation on detached roots")
     shared.menuBarEffect = .off
     await settle(0.20)
     let disabled: NSView? = reflected(controller, "statusGlassView")
@@ -979,7 +1002,7 @@ private func verifyIridescentFilm() async {
           "Reduce Motion retains a stable time-zero glass film across background clock ticks")
     await verifyStatusHover(glass, reduced: true)
     check(CATransform3DIsIdentity(content.layer!.transform),
-          "Reduce Motion centers the native glass without pointer tilt")
+          "Reduce Motion keeps the native glass level")
     probeReducedMotion = false
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     await settle(0.20)
@@ -1383,8 +1406,8 @@ private func verifySliderOnly(_ tag: String, reduced: Bool, opaque: Bool,
     check(window.isKeyWindow, tag + " settings accepts native keyboard events")
     let originalBounds = host.bounds
     let originalSize = panel.naturalContentSize
-    // 滑条到页面底部的距离固定；上方增加设置区后不再使用旧的绝对纵坐标。
-    let y: CGFloat = originalSize.height - 162.5
+    // 减少透明度的提示在滑条下方，点击位置与面板底部高度无关。
+    let y: CGFloat = 299
     let region = NSRect(x: 10, y: y - 20, width: 340, height: 40)
     func sliderAX() -> NSObject? {
         accessibilityElements(window).first {
@@ -1582,16 +1605,10 @@ func runFocusedDetailChecks(completion: @escaping () -> Void) {
                 continue
             }
             if CommandLine.arguments.contains("--chrome-hover-only") {
-                await verifyChromeHover(tag, reduced: reduced, panel: panel, host: host)
-                await verifyHover(tag, "gear", at: NSPoint(x: 330, y: 34),
-                                  region: NSRect(x: 306, y: 12, width: 48, height: 46),
-                                  quiet: NSRect(x: 30, y: 160, width: 60, height: 34), host: host)
-                await verifyHover(tag, "quit", at: NSPoint(x: 324, y: host.bounds.height - 28.5),
-                                  region: NSRect(x: 296, y: host.bounds.height - 35, width: 56, height: 32),
-                                  quiet: NSRect(x: 30, y: 160, width: 60, height: 34), host: host)
-                click(host, NSPoint(x: 333, y: 26))
+                await verifyOverviewControls(tag, panel: panel, host: host)
+                click(host, NSPoint(x: 324, y: 43))
                 await settle()
-                check(panel.naturalContentSize.height > 400 && panel.naturalContentSize.height < overview, tag + " deflected header keeps gear clickable")
+                check(panel.naturalContentSize.height > 400 && panel.naturalContentSize.height < overview, tag + " overview gear opens settings")
                 await verifyHover(tag, "back", at: NSPoint(x: 26, y: 26),
                                   region: NSRect(x: 12, y: 12, width: 28, height: 28),
                                   quiet: NSRect(x: 170, y: 70, width: 60, height: 30), host: host)
@@ -1599,7 +1616,7 @@ func runFocusedDetailChecks(completion: @escaping () -> Void) {
                 await settle()
                 click(host, NSPoint(x: 120, y: host.bounds.height - 28.5))
                 await settle()
-                check(panel.naturalContentSize.height > 400 && panel.naturalContentSize.height < overview, tag + " deflected footer keeps settings link clickable")
+                check(panel.naturalContentSize.height > 400 && panel.naturalContentSize.height < overview, tag + " overview refresh control opens settings")
                 press("返回指标面板", in: host)
                 await settle()
                 check(abs(panel.naturalContentSize.height - overview) < 0.5, tag + " chrome navigation restores overview geometry")
@@ -1725,17 +1742,11 @@ func runExtendedNativeChecks(completion: @escaping () -> Void) {
             let overview = panel.naturalContentSize.height
             state(tag + "-overview", panel: panel, host: host)
             save(host, name: tag + "-overview-native")
-            await verifyChromeHover(tag, reduced: reduced, panel: panel, host: host)
-            await verifyHover(tag, "gear", at: NSPoint(x: 330, y: 34),
-                              region: NSRect(x: 306, y: 12, width: 48, height: 46),
-                              quiet: NSRect(x: 30, y: 160, width: 60, height: 34), host: host)
+            await verifyOverviewControls(tag, panel: panel, host: host)
             await verifyHover(tag, "cpu", at: NSPoint(x: 30, y: 100),
                               region: NSRect(x: 14, y: 78, width: 162, height: 136),
                               quiet: NSRect(x: 200, y: 275, width: 60, height: 34), host: host)
             await verifyMagneticEdges(tag, reduced: reduced, panel: panel, host: host)
-            await verifyHover(tag, "quit", at: NSPoint(x: 324, y: host.bounds.height - 28.5),
-                              region: NSRect(x: 296, y: host.bounds.height - 35, width: 56, height: 32),
-                              quiet: NSRect(x: 30, y: 160, width: 60, height: 34), host: host)
             let viewAX = accessibilityElements(host.window as Any).map { element in
                 ["identifier": accessibilityAttribute(element, "accessibilityIdentifier") as? String ?? "",
                  "label": accessibilityAttribute(element, "accessibilityLabel") as? String ?? "",

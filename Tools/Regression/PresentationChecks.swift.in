@@ -32,8 +32,11 @@ extension PanelPresentationAnimation {
         verify(window.frame.width == resting.width && window.frame.maxY == resting.maxY,
                "presentation: open preserves width and top anchor")
         animation.drive(0.5)
-        verify(near(window.frame.height, 122.5 + (resting.height - 122.5) * 0.75) && window.alphaValue == 1,
-               "presentation: initial opening reaches three-quarter height at the eased midpoint")
+        verify(near(window.frame.height, 122.5 + (resting.height - 122.5) * 0.9375) && window.alphaValue == 1,
+               "presentation: opening reaches most of the natural height by the midpoint")
+        animation.drive(0.78)
+        verify((1...5).contains(window.frame.height - resting.height) && window.frame.maxY == resting.maxY,
+               "presentation: opening briefly overshoots below the stationary top")
         verify(opens == 0, "presentation: completion waits until displayed endpoint")
         let oldOpen = animation.link!
         let openProgress = animation.progress
@@ -49,8 +52,8 @@ extension PanelPresentationAnimation {
         verify(window.frame == beforeStale && opens == 0 && closes == 0,
                "presentation: stale old display frame cannot change geometry or complete")
         animation.drive(0.5)
-        verify(near(window.frame.width, resting.width * 0.94) && body.contraction == 0,
-               "presentation: closing midpoint contracts the window six percent and leaves the document untransformed")
+        verify(near(window.frame.width, resting.width * 0.985) && body.contraction == 0,
+               "presentation: closing pulls the bottom up first and leaves the document untransformed")
         verify(near(window.frame.maxY, resting.maxY + 4), "presentation: midpoint lift follows same contraction timeline")
         verify(window.alphaValue == 1, "presentation: close remains fully visible as the bottom edge moves upward")
         let closeLink = animation.link!
@@ -66,10 +69,22 @@ extension PanelPresentationAnimation {
                "presentation: only latest open completes at natural geometry")
         verify(animation.link == nil, "presentation: completed timeline removes its display link")
         animation.close { closes += 1 }
-        animation.drive(-0.03 / animation.duration)
-        verify(near(animation.startTimestamp - CACurrentMediaTime(), 0.05) &&
+        animation.drive(-0.015 / animation.duration)
+        verify(near(animation.startTimestamp - CACurrentMediaTime(), 0.028) &&
                window.frame == resting && window.alphaValue == 1 && closes == 0,
-               "presentation: a fully open panel holds its visible frame for 50ms before closing")
+               "presentation: a fully open panel holds for 28ms before closing")
+        animation.drive(0.36)
+        let firstHeight = window.frame.height
+        animation.drive(0.46)
+        let secondHeight = window.frame.height
+        animation.drive(0.56)
+        verify(near(firstHeight - secondHeight, secondHeight - window.frame.height),
+               "presentation: the main body retracts at a steady speed")
+        animation.drive(0.80)
+        let fadeAlpha = window.alphaValue
+        animation.drive(0.90)
+        verify(fadeAlpha > window.alphaValue && fadeAlpha < 1 && window.alphaValue > 0,
+               "presentation: the glass fades gradually before the last frames")
         animation.drive(1)
         verify(near(window.frame.width, resting.width * 0.88) && near(window.frame.height, 46.5),
                "presentation: close ends at a shorter viewport than opening starts from")
@@ -93,7 +108,7 @@ extension PanelPresentationAnimation {
                "presentation: Reduce Motion completes synchronously without timeline")
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion = false
         animation.close { closes += 1 }
-        animation.drive(0.3)
+        animation.drive(0.75)
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion = true
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         verify(closes == 3 && animation.link == nil && window.alphaValue == 0,
@@ -140,16 +155,15 @@ extension StatusItemController {
         c.beginClosePresentation()
         verify(c.presentationGeneration == firstGeneration && c.sizingSuspensions == 1,
                "generation: duplicate close cannot restart timeline")
-        animation.drive(0.4)
+        animation.drive(0.75)
         let reverseFrame = window.frame
         c.togglePopover(nil)
         verify(c.isPanelOpen && !c.isClosingPresentation && c.presentationGeneration == 2 && !window.ignoresMouseEvents,
                "generation: toggle during close reopens immediately and re-enables input")
-        verify(window.frame == reverseFrame && !c.pendingToggle && !c.pendingPanelReceipt,
-               "generation: reverse retains current frame and clears delayed receipt intent")
+        verify(window.frame == reverseFrame && !c.pendingToggle,
+               "generation: reverse retains current panel frame")
         staleClose()
-        verify(c.popover.closes == 0 && !c.pendingPanelReceipt,
-               "generation: stale close callback cannot close newly reopened popover or trigger receipt")
+        verify(c.popover.closes == 0, "generation: stale close callback leaves the reopened popover visible")
         c.finishOpenPresentation(generation: firstGeneration)
         verify(c.presentationAnimation === animation && c.sizingRestorations == 0,
                "generation: stale open completion cannot restore sizes or release active timeline")
@@ -169,8 +183,7 @@ extension StatusItemController {
                "generation: reopening during the hold restores input immediately and discards the close")
         c.beginClosePresentation()
         c.presentationAnimation!.drive(1)
-        verify(c.popover.closes == 1 && c.pendingPanelReceipt,
-               "generation: only live close endpoint arms receipt and requests native close")
+        verify(c.popover.closes == 1, "generation: only the live endpoint requests native close")
         let waiting = StatusItemController()
         waiting.isAnimating = true
         waiting.isWaitingForShow = true
@@ -234,7 +247,7 @@ extension StatusItemController {
         c.presentationAnimation!.drive(1)
         c.requestPanelClose()
         c.presentationAnimation!.drive(1)
-        verify(!c.isPanelOpen && c.popover.closes == 1 && c.pendingPanelReceipt,
+        verify(!c.isPanelOpen && c.popover.closes == 1,
                "session: the next end still reaches the ordinary close endpoint")
         c.presentationAnimation?.restore()
     }

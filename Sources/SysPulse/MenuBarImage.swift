@@ -785,7 +785,8 @@ enum MenuBarImage {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             for (index, baseHue) in baseHues.enumerated() {
                 let offset = CGFloat(index) / CGFloat(baseHues.count)
-                let s = sin(2 * .pi * (u / cycle * size.width + CGFloat(phase) + offset))
+                // 相位向前时，同一条色带移向更大的 x（屏幕右侧）。
+                let s = sin(2 * .pi * (u / cycle * size.width - CGFloat(phase) + offset))
                 var hue = (baseHue + s * 0.06).truncatingRemainder(dividingBy: 1)
                 if hue < 0 { hue += 1 }
                 let color = NSColor(hue: hue, saturation: 1.08, brightness: 1.25, alpha: 1)

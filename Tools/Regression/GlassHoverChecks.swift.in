@@ -23,6 +23,18 @@ extension StatusItemGlassView {
         setHovered(false, point: NSPoint(x: laidOutFrame.midX, y: laidOutFrame.minY - 20), animated: false)
         verify(highlightMask.path!.boundingBoxOfPath == restingPath && hoverHighlight.opacity == 0,
                "hover: moving beyond the attraction range restores neutral geometry")
+        let leftInside = NSPoint(x: laidOutFrame.minX + 1.5, y: laidOutFrame.midY)
+        setHovered(true, point: leftInside, animated: true)
+        let insidePath = highlightMask.path!.boundingBoxOfPath
+        verify(reduced ? insidePath == restingPath :
+                   insidePath.minX < restingPath.minX - 1 && abs(insidePath.maxX - restingPath.maxX) < 0.00001,
+               "hover: entering one end pulls only that end of the highlight")
+        verify(reduced ? highlightMask.animation(forKey: "pointer.path") == nil :
+                   highlightMask.animation(forKey: "pointer.path") is CASpringAnimation,
+               "hover: local edge travel uses a spring unless motion is reduced")
+        setHovered(true, point: NSPoint(x: laidOutFrame.midX, y: laidOutFrame.midY), animated: false)
+        verify(highlightMask.path!.boundingBoxOfPath == restingPath,
+               "hover: the centerline has no preferred edge")
         setHovered(true, point: NSPoint(x: laidOutFrame.maxX, y: laidOutFrame.maxY), animated: false)
         verify(hoverReflection.opacity == 1 && hoverHighlight.opacity == 1,
                "hover: reflection and directional edge illuminate together")
@@ -34,7 +46,6 @@ extension StatusItemGlassView {
             [layer] + (layer.sublayers ?? []).flatMap { layers($0) }
         }
         verify(layers(layer!).allSatisfy { $0.shadowOpacity == 0 }, "hover: every custom menu-bar layer is free of stereoscopic shadow")
-        let transform = contentView.layer!.transform
         if usesGlass {
             let foreground = imageView.image!
             let previousBackground = backgroundImageView.image!
@@ -44,8 +55,8 @@ extension StatusItemGlassView {
                    "hover: star frame is an eager bitmap before layer submission")
             backgroundImageView.image = nextBackground
             verify(backgroundImageView.layer?.contents != nil && imageView.image === foreground &&
-                   CATransform3DEqualToTransform(transform, contentView.layer!.transform),
-                   "hover: replacing star bitmap retains cached foreground and pointer tilt")
+                   CATransform3DIsIdentity(contentView.layer!.transform),
+                   "hover: replacing star bitmap retains cached foreground and neutral body")
             func pixels(_ image: CGImage?) -> Data? {
                 image.flatMap { NSBitmapImageRep(cgImage: $0).tiffRepresentation }
             }
@@ -64,8 +75,8 @@ extension StatusItemGlassView {
             let laterPixels = pixels((laterBackground.representations.first as? NSBitmapImageRep)?.cgImage)
             verify(laterPixels != nil && laterPixels != nextPixels &&
                    submittedPixels() == laterPixels &&
-                   CATransform3DEqualToTransform(transform, contentView.layer!.transform),
-                   "hover: successive submitted star pixels advance without resetting held tilt")
+                   CATransform3DIsIdentity(contentView.layer!.transform),
+                   "hover: successive submitted star pixels advance with the body level")
             verify(backgroundImageView.layer?.animation(forKey: "contents") == nil,
                    "hover: background updates do not install implicit contents animations")
             backgroundImageView.image = nil
@@ -75,33 +86,10 @@ extension StatusItemGlassView {
             verify(backgroundImageView.layer?.contents != nil,
                    "hover: background contents recover after a cleared frame")
         }
-        let contentLayer = contentView.layer!
-        let centerX = contentLayer.bounds.width * (0.5 - contentLayer.anchorPoint.x)
-        let centerY = contentLayer.bounds.height * (0.5 - contentLayer.anchorPoint.y)
-        // Remove the change of origin so the norms measure rotation, before perspective projection.
-        let centered = CATransform3DTranslate(
-            CATransform3DConcat(transform, CATransform3DMakeTranslation(-centerX, -centerY, 0)), centerX, centerY, 0)
-        let xLength = sqrt(centered.m11 * centered.m11 + centered.m12 * centered.m12 + centered.m13 * centered.m13)
-        let yLength = sqrt(centered.m21 * centered.m21 + centered.m22 * centered.m22 + centered.m23 * centered.m23)
-        verify(abs(xLength - 1) < 0.00001 && abs(yLength - 1) < 0.00001,
-               "hover: rotation preserves unit scale and adds no whole-strip enlargement")
-        verify(reduced ? CATransform3DIsIdentity(transform) : !CATransform3DIsIdentity(transform),
-               "hover: tilt respects actual Reduce Motion setting")
-        func projected(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            let w = x * transform.m14 + y * transform.m24 + transform.m44
-            return CGPoint(x: (x * transform.m11 + y * transform.m21 + transform.m41) / w,
-                           y: (x * transform.m12 + y * transform.m22 + transform.m42) / w)
-        }
-        let center = projected(centerX, centerY)
-        verify(abs(center.x - centerX) < 0.00001 && abs(center.y - centerY) < 0.00001,
-               "hover: content rotates about its visual center, even with AppKit's corner anchor")
-        let halfWidth = contentLayer.bounds.width * 0.5
-        let leftEdge = projected(centerX - halfWidth, centerY)
-        let rightEdge = projected(centerX + halfWidth, centerY)
-        verify(reduced || (leftEdge.y < center.y - 0.5 && rightEdge.y > center.y + 0.5),
-               "hover: both capsule ends move visibly in opposite directions")
+        verify(CATransform3DIsIdentity(contentView.layer!.transform),
+               "hover: both ends of the body stay level and at their original scale")
         verify(bounds == initialBounds && imageView.frame.size == glyphSize && imageView.imageScaling == .scaleNone,
-               "hover: fixed hit bounds and intrinsic glyph layout survive tilt")
+               "hover: fixed hit bounds and intrinsic glyph layout survive edge deformation")
         let sublayers = contentView.layer!.sublayers!
         verify(sublayers.firstIndex(of: hoverReflection) != nil &&
                sublayers.firstIndex(of: hoverReflection)! < sublayers.firstIndex(of: hoverHighlight)! &&
@@ -116,7 +104,7 @@ extension StatusItemGlassView {
                "hover: opposite corner moves reflection unless motion is reduced")
         setHoverEnabled(false)
         verify(hoverReflection.opacity == 0 && hoverHighlight.opacity == 0 && CATransform3DIsIdentity(contentView.layer!.transform),
-               "hover: sleep/off disabling clears light and tilt immediately")
+               "hover: sleep/off disabling clears light and edge deformation immediately")
         verify((contentView.layer!.animationKeys() ?? []).isEmpty &&
                (hoverReflection.animationKeys() ?? []).isEmpty && (hoverHighlight.animationKeys() ?? []).isEmpty &&
                (highlightMask.animationKeys() ?? []).isEmpty,

@@ -389,7 +389,10 @@ final class PanelDetailSectionView: NSView {
         self.slides = slides
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let slide = slides ? -4 * (1 - visibleAlpha) : 0
+        // 玻璃内容到位前轻轻越过终点，窗口和下方内容持续沿原轨迹移动。
+        let remaining = 1 - visibleAlpha
+        let settle = max(0, (visibleAlpha - 0.52) / 0.48)
+        let slide = slides && remaining > 0 ? -6 * remaining * remaining + 1.4 * sin(.pi * settle) : 0
         detailClip.frame = NSRect(x: 0, y: 0, width: 332, height: min(detailHeight, visibleOffset))
         detailController.view.setFrameOrigin(NSPoint(x: 0, y: slide))
         detailClip.alphaValue = visibleAlpha

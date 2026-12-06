@@ -31,7 +31,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var suspendPanelSizing: (() -> Void)?
     private var restorePanelSizing: (() -> Void)?
     private var isClosingPresentation = false
-    private var pendingPanelReceipt = false
     private weak var observedStatusWindow: NSWindow?
     private var statusWindowObservers: [NSObjectProtocol] = []
     private var anchorSyncScheduled = false
@@ -139,13 +138,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // 保留即时 show / close，原生窗口整体从菜单栏平滑展开与收回。
         popover.animates = false
         popover.delegate = self
-        // 不覆盖原生弹窗的外观，让玻璃与正文一起跟随系统深浅模式。
+        // 面板保留柔白玻璃，菜单栏图标仍按所在窗口的外观绘制。
+        popover.appearance = NSAppearance(named: .aqua)
         effectObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil, queue: .main) { [weak self] _ in
-                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    self?.statusItem.button?.layer?.removeAnimation(forKey: "panel.receipt")
-                }
                 self?.applyEffectState(redrawIfStopped: false)
             })
 
@@ -408,7 +405,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         animation.close { [weak self] in
             guard let self, self.presentationGeneration == generation,
                   self.isClosingPresentation else { return }
-            self.pendingPanelReceipt = true
             self.popover.performClose(nil)
         }
     }
@@ -439,33 +435,12 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         applyToggle()
     }
 
-    private func receivePanelAtMenuBar() {
-        guard effectSuspendReasons.isEmpty,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let button = statusItem.button, button.window?.isVisible == true else { return }
-        button.wantsLayer = true
-        guard let layer = button.layer else { return }
-        let offset = (layer.presentation()?.transform.m42 ?? layer.transform.m42) - layer.transform.m42
-        layer.removeAnimation(forKey: "panel.receipt")
-        let animation = CAKeyframeAnimation(keyPath: "transform.translation.y")
-        animation.values = [offset, 1.2, -0.5, 0.12, 0]
-        animation.keyTimes = [0, 0.26, 0.58, 0.82, 1]
-        animation.duration = 0.26
-        animation.calculationMode = .cubic
-        animation.isAdditive = true
-        animation.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 4)
-        // 字面和背景共同轻移，既有悬浮 / 横移仍在子层，按钮点击区域保持固定。
-        layer.add(animation, forKey: "panel.receipt")
-    }
-
     private func applyToggle() {
         if isPanelOpen {
             beginClosePresentation()
             return
         }
         guard let button = statusItem.button else { return }
-        pendingPanelReceipt = false
-        button.layer?.removeAnimation(forKey: "panel.receipt")
 
         // 面板内容按需创建：NSHostingController + 整个 SwiftUI 视图树（含窗口图层）
         // 实测要占 35MB 左右，而且关掉之后系统也不回收，还会每秒跟着数据重绘。
@@ -677,8 +652,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private func reopenPresentation() {
         guard let animation = presentationAnimation else { pendingToggle.toggle(); return }
-        pendingPanelReceipt = false
-        statusItem.button?.layer?.removeAnimation(forKey: "panel.receipt")
         isPanelOpen = true
         isClosingPresentation = false
         presentationGeneration += 1
@@ -688,8 +661,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        let receive = pendingPanelReceipt && !pendingToggle
-        pendingPanelReceipt = false
         isPanelOpen = false
         isWaitingForShow = false
         isClosingPresentation = false
@@ -708,7 +679,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // 先释放旧内容，再消费连点；否则会抹掉刚重新创建的内容控制器。
         popover.contentViewController = nil
         if !pendingToggle { expandedInterface?.cancel() }
-        if receive { receivePanelAtMenuBar() }
         finishAnimation()
     }
 
@@ -1287,7 +1257,7 @@ private final class StatusItemGlassView: NSView {
     private var position = CGPoint.zero
     private let pointerReach: CGFloat = 10
     private let borderPadding: CGFloat = 3
-    private let maximumBorderStretch: CGFloat = 2.1
+    private let maximumBorderStretch: CGFloat = 2.35
     private var borderFocus = CGPoint.zero
     private var borderStretch: CGFloat = 0
     private var restingBorder: CGPath?
@@ -1496,15 +1466,17 @@ private final class StatusItemGlassView: NSView {
             let dx = point.x - axis.x
             let dy = point.y - axis.y
             let distance = hypot(dx, dy)
-            if distance > 0, abs(distance - radius) < pointerReach {
-                let proximity = 1 - abs(distance - radius) / pointerReach
+            let reach = hovered ? min(pointerReach, radius) : pointerReach
+            if distance > 0, abs(distance - radius) < reach {
+                // 从内侧中心移向任意一边时，拉伸也从零开始，越过中心线不会翻跳。
+                let proximity = 1 - abs(distance - radius) / reach
                 borderStretch = maximumBorderStretch * proximity * proximity * (3 - 2 * proximity)
                 borderFocus = CGPoint(x: axis.x - laidOutFrame.minX + dx * radius / distance + borderPadding,
                                       y: axis.y - laidOutFrame.minY + dy * radius / distance + borderPadding)
             }
         }
         if hovered || borderStretch > 0 {
-            // 按未变换的布局坐标归一化，避免倾斜改变追踪区域。
+            // 反光与边缘共用胶囊的布局坐标。
             position = CGPoint(
                 x: min(max((point.x - laidOutFrame.minX) / laidOutFrame.width, 0), 1) * 2 - 1,
                 y: min(max((point.y - laidOutFrame.minY) / laidOutFrame.height, 0), 1) * 2 - 1)
@@ -1570,52 +1542,29 @@ private final class StatusItemGlassView: NSView {
         position = .zero
         borderFocus = .zero
         borderStretch = 0
-        contentView.layer?.removeAllAnimations()
         hoverReflection.removeAllAnimations()
         hoverHighlight.removeAllAnimations()
         refreshHover(animated: false, duration: 0)
     }
 
     private func refreshHover(animated: Bool, duration: CFTimeInterval) {
-        guard let contentLayer = contentView.layer else { return }
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let active = hoverEnabled && isHovered
         let pointer = reduced ? CGPoint.zero : position
-        var transform = CATransform3DIdentity
-        if active, !reduced, laidOutFrame.width > 0, laidOutFrame.height > 0 {
-            // 按相同的边缘抬升量计算俯仰与偏航。
-            let edgeLift: CGFloat = 2.2
-            let pitch = atan2(pointer.y * edgeLift, laidOutFrame.height * 0.5)
-            let yaw = atan2(-pointer.x * edgeLift, laidOutFrame.width * 0.5)
-            let roll = atan2(pointer.x * edgeLift * 0.5, laidOutFrame.width * 0.5)
-            transform.m34 = -1 / 400
-            transform = CATransform3DRotate(transform, pitch, 1, 0, 0)
-            transform = CATransform3DRotate(transform, yaw, 0, 1, 0)
-            transform = CATransform3DRotate(transform, roll, 0, 0, 1)
-            // AppKit 的背衬图层以左下角为原点；把旋转中心移到胶囊中央。
-            let pivotX = contentLayer.bounds.width * (0.5 - contentLayer.anchorPoint.x)
-            let pivotY = contentLayer.bounds.height * (0.5 - contentLayer.anchorPoint.y)
-            transform = CATransform3DConcat(transform, CATransform3DMakeTranslation(pivotX, pivotY, 0))
-            transform = CATransform3DTranslate(transform, -pivotX, -pivotY, 0)
-        }
         let animates = animated && !reduced
-        animate(contentLayer, keyPath: "transform", to: NSValue(caTransform3D: transform),
-                animated: animates, duration: duration)
         let center = CGPoint(x: 0.5 + pointer.x * 0.5, y: 0.5 + pointer.y * 0.5)
         let stretches = hoverEnabled && !reduced && borderStretch > 0
         let border = stretches ? borderPath(in: highlightMask.bounds, focus: borderFocus, stretch: borderStretch) : restingBorder
         if let border { animate(highlightMask, keyPath: "path", to: border, animated: animates, duration: duration) }
         for highlight in [hoverReflection, hoverHighlight] {
             let isBorder = highlight === hoverHighlight
-            let outsideBorder = isBorder && stretches && !active
-            var highlightCenter = isBorder && highlight.bounds.width > 0 && highlight.bounds.height > 0
-                ? CGPoint(x: (center.x * laidOutFrame.width + borderPadding) / highlight.bounds.width,
-                          y: (center.y * laidOutFrame.height + borderPadding) / highlight.bounds.height) : center
+            var highlightCenter = center
             var highlightRadius = CGPoint(x: 0.28, y: 1)
-            if outsideBorder, highlight.bounds.width > 0, highlight.bounds.height > 0 {
-                highlightCenter = CGPoint(x: borderFocus.x / highlight.bounds.width,
-                                          y: borderFocus.y / highlight.bounds.height)
-                highlightRadius = CGPoint(x: 24 / highlight.bounds.width, y: 13 / highlight.bounds.height)
+            if isBorder, !reduced, highlight.bounds.width > 0, highlight.bounds.height > 0 {
+                // 进出时保持同一个光斑宽度，亮边连续跟随指针。
+                highlightCenter = CGPoint(x: (center.x * laidOutFrame.width + borderPadding) / highlight.bounds.width,
+                                          y: (center.y * laidOutFrame.height + borderPadding) / highlight.bounds.height)
+                highlightRadius = CGPoint(x: 30 / highlight.bounds.width, y: 16 / highlight.bounds.height)
             }
             let opacity: CGFloat = active ? 1 : (isBorder && stretches ? 0.85 * borderStretch / maximumBorderStretch : 0)
             animate(highlight, keyPath: "startPoint", to: NSValue(point: highlightCenter),
@@ -1644,7 +1593,7 @@ private final class StatusItemGlassView: NSView {
         func add(_ point: CGPoint, normal: CGPoint) {
             var vertex = point
             if stretch > 0 {
-                let distance = hypot(point.x - focus.x, point.y - focus.y) / 20
+                let distance = hypot(point.x - focus.x, point.y - focus.y) / 24
                 let weight = max(0, 1 - distance * distance)
                 let alignment = max(0, (normal.x * normalX + normal.y * normalY) / normalLength)
                 let offset = stretch * weight * weight * alignment
@@ -1687,11 +1636,22 @@ private final class StatusItemGlassView: NSView {
         layer.setValue(value, forKeyPath: keyPath)
         CATransaction.commit()
         if animated {
-            let animation = CABasicAnimation(keyPath: keyPath)
+            let animation: CABasicAnimation
+            if keyPath == "path" {
+                // 轮廓在到位时多走一点再收住，文字和玻璃主体保持水平。
+                let spring = CASpringAnimation(keyPath: keyPath)
+                spring.mass = 1
+                spring.stiffness = 670
+                spring.damping = 29
+                spring.duration = spring.settlingDuration
+                animation = spring
+            } else {
+                animation = CABasicAnimation(keyPath: keyPath)
+                animation.duration = duration
+                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            }
             animation.fromValue = from
             animation.toValue = value
-            animation.duration = duration
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(animation, forKey: animationKey)
         }
     }
@@ -1737,15 +1697,14 @@ private final class StatusItemGlassView: NSView {
         let displayedCenter = oldPosition + oldContentCenter - oldAnchor + motion.m41
         let oldWidth = materialView.layer?.presentation()?.bounds.width ?? materialView.bounds.width
         // 悬浮只移除自己的键，反光和边缘拥有独立布局过渡。
-        let pointerLayers: [CALayer?] = [contentView.layer, hoverReflection, hoverHighlight, highlightMask]
+        let pointerLayers = [hoverReflection, hoverHighlight, highlightMask]
         for layer in pointerLayers {
-            for key in layer?.animationKeys() ?? [] where key.hasPrefix("pointer.") {
-                layer?.removeAnimation(forKey: key)
+            for key in layer.animationKeys() ?? [] where key.hasPrefix("pointer.") {
+                layer.removeAnimation(forKey: key)
             }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        contentView.layer?.transform = CATransform3DIdentity
         layoutMotionView.frame = bounds
         contentView.frame = frame
         materialView.frame = contentView.bounds

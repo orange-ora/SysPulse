@@ -439,17 +439,17 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let prefs = Preferences(defaults: defaults)
-        check(close(prefs.panelTransparency, 0.89) && prefs.showNetwork && prefs.showCPU &&
+        check(close(prefs.panelTransparency, 0.80) && prefs.showNetwork && prefs.showCPU &&
               prefs.showGPU && prefs.showMemory && prefs.refreshInterval == 2 &&
-              prefs.menuBarLayout == .auto && prefs.menuBarEffect == .diffuse,
+              prefs.menuBarLayout == .auto && prefs.menuBarEffect == .iridescent,
               "display preferences: fresh isolated suite has captured display defaults")
         // 已存旧默认值和其他有效配置均应保留，不被新默认值覆盖。
-        prefs.refreshInterval = 1
-        prefs.panelTransparency = 0.71
-        prefs.menuBarEffect = .off
+        prefs.refreshInterval = 2
+        prefs.panelTransparency = 0.89
+        prefs.menuBarEffect = .diffuse
         let oldDefaults = Preferences(defaults: UserDefaults(suiteName: suiteName)!)
-        check(oldDefaults.refreshInterval == 1 && close(oldDefaults.panelTransparency, 0.71) &&
-              oldDefaults.menuBarEffect == .off,
+        check(oldDefaults.refreshInterval == 2 && close(oldDefaults.panelTransparency, 0.89) &&
+              oldDefaults.menuBarEffect == .diffuse,
               "display preferences: stored previous defaults remain unchanged")
         prefs.showNetwork = false
         prefs.showCPU = false
@@ -498,8 +498,8 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
               defaults.string(forKey: Preferences.Keys.menuBarEffect) == "iridescent",
               "display preferences: retired breathe choice migrates to iridescent and persists")
 
-        for (invalid, expected) in [(Double.nan, 0.89), (Double.infinity, 0.89),
-                                    (-Double.infinity, 0.89), (-0.2, 0.0), (1.2, 1.0)] {
+        for (invalid, expected) in [(Double.nan, 0.80), (Double.infinity, 0.80),
+                                    (-Double.infinity, 0.80), (-0.2, 0.0), (1.2, 1.0)] {
             defaults.set(invalid, forKey: Preferences.Keys.panelTransparency)
             let repaired = Preferences(defaults: defaults)
             check(close(repaired.panelTransparency, expected) &&
@@ -508,8 +508,8 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
                   "display preferences: invalid stored transparency \(invalid) normalizes to \(expected)")
         }
         prefs.panelTransparency = .nan
-        check(close(prefs.panelTransparency, 0.89) &&
-              close(defaults.double(forKey: Preferences.Keys.panelTransparency), 0.89),
+        check(close(prefs.panelTransparency, 0.80) &&
+              close(defaults.double(forKey: Preferences.Keys.panelTransparency), 0.80),
               "display preferences: nonfinite assignment persists safe default")
         prefs.panelTransparency = 2
         check(close(prefs.panelTransparency, 1.0) &&
@@ -530,12 +530,12 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         prefs.resetDisplaySettings()
         check(prefs.showNetwork && prefs.showCPU && prefs.showGPU && prefs.showMemory &&
               prefs.refreshInterval == 2 && prefs.menuBarLayout == .auto &&
-              prefs.menuBarEffect == .diffuse && close(prefs.panelTransparency, 0.89),
+              prefs.menuBarEffect == .iridescent && close(prefs.panelTransparency, 0.80),
               "display preferences: reset updates every display value in memory")
         let reset = Preferences(defaults: UserDefaults(suiteName: suiteName)!)
         check(reset.showNetwork && reset.showCPU && reset.showGPU && reset.showMemory &&
               reset.refreshInterval == 2 && reset.menuBarLayout == .auto &&
-              reset.menuBarEffect == .diffuse && close(reset.panelTransparency, 0.89) &&
+              reset.menuBarEffect == .iridescent && close(reset.panelTransparency, 0.80) &&
               defaults.string(forKey: "unrelatedPreference") == "keep",
               "display preferences: reset persists captured defaults and preserves unrelated preferences")
         check(service.registerCalls == loginCalls.0 && service.unregisterCalls == loginCalls.1 &&
@@ -544,7 +544,7 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         defaults.set("unrecognized-layout", forKey: Preferences.Keys.menuBarLayout)
         defaults.set("unrecognized-effect", forKey: Preferences.Keys.menuBarEffect)
         let unknown = Preferences(defaults: UserDefaults(suiteName: suiteName)!)
-        check(unknown.menuBarLayout == .auto && unknown.menuBarEffect == .diffuse,
+        check(unknown.menuBarLayout == .auto && unknown.menuBarEffect == .iridescent,
               "display preferences: unknown enums fall back to current captured defaults")
         for legacyGlow in [false, true] {
             defaults.set(legacyGlow, forKey: Preferences.Keys.legacyMenuBarGlow)
@@ -1128,6 +1128,32 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
             context.flushGraphics()
             return Data(bytes: rep.bitmapData!, count: count)
         }
+
+        let wideCapsule = NSSize(width: 215, height: 18.5)
+        let appearance = NSAppearance(named: .aqua)!
+        let backdrop = NSColor(deviceWhite: 0.5, alpha: 1)
+        func glowChroma(at time: Double) -> [Int] {
+            let glow = MenuBarImage.background(size: wideCapsule, appearance: appearance, effect: .glow,
+                                               elapsed: time, rasterize: true)!
+            let pixels = raster(glow, scale: 2, backdrop: backdrop)
+            let width = Int(wideCapsule.width * 2)
+            let row = Int(wideCapsule.height) * width * 4
+            return (0..<width).map { x in
+                let offset = row + x * 4
+                return Int(pixels[offset]) - Int(pixels[offset + 1])
+            }
+        }
+        let initialGlow = glowChroma(at: 0)
+        let advancedGlow = glowChroma(at: 0.5)
+        // A half-second moves the 50 pt/s color bands by 50 pixels at 2x.
+        let travel = 50
+        func displacementError(_ offset: Int) -> Int {
+            (100..<330).reduce(0) { sum, x in
+                sum + abs(initialGlow[x] - advancedGlow[x + offset])
+            }
+        }
+        check(displacementError(travel) * 2 < displacementError(-travel),
+              "glow: color bands travel from left to right in rendered menu bar frames")
 
         for name in [NSAppearance.Name.aqua, .darkAqua] {
             let appearance = NSAppearance(named: name)!

@@ -169,7 +169,7 @@ func press(_ label: String, in hosting: NSView) {
     }
     let point: NSPoint
     switch label {
-    case "菜单栏显示网速": point = NSPoint(x: 88, y: 471) // 相对内容顶端定位：页脚加高只向下增长，开关行不动
+    case "菜单栏显示网速": point = NSPoint(x: 89, y: hosting.bounds.height - 81)
     case "打开显示与外观设置": point = NSPoint(x: 333, y: 43)
     case "刷新频率，2 秒": point = NSPoint(x: 222, y: 91)
     case "菜单栏排版，双行": point = NSPoint(x: 222, y: 160)
@@ -202,7 +202,7 @@ func interactionCheck(_ hosting: NSView, completion: @escaping () -> Void) {
     press("打开显示与外观设置", in: hosting)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
         press("菜单栏背景，光晕", in: hosting)
-        guard preferences.menuBarEffect == .diffuse else { fail("settings glow effect choice") }
+        guard preferences.menuBarEffect == .diffuse else { fail("settings diffuse effect choice") }
         press("菜单栏背景，星点", in: hosting)
         guard preferences.menuBarEffect == .iridescent else { fail("settings star effect choice") }
         press("刷新频率，2 秒", in: hosting)
@@ -211,9 +211,11 @@ func interactionCheck(_ hosting: NSView, completion: @escaping () -> Void) {
         guard preferences.menuBarLayout == .compact else { fail("layout segmented choice") }
         press("玻璃通透", in: hosting)
         guard preferences.panelTransparency > 0.90, preferences.panelTransparency <= 1 else { fail("full-range transparency slider binding") }
+        press("菜单栏背景，光晕", in: hosting)
+        guard preferences.menuBarEffect == .diffuse else { fail("settings nondefault effect before reset") }
         press("恢复显示默认值", in: hosting)
         guard preferences.refreshInterval == 2, preferences.menuBarLayout == .auto,
-              preferences.menuBarEffect == .diffuse, preferences.panelTransparency == 0.89,
+              preferences.menuBarEffect == .iridescent, preferences.panelTransparency == 0.80,
               preferences.showNetwork, preferences.showCPU, preferences.showGPU,
               preferences.showMemory else { fail("reset button binding") }
         press("返回指标面板", in: hosting)
@@ -307,7 +309,7 @@ func render(_ index: Int) {
     app.appearance = appearance
     if releaseScreenshotsMode {
         preferences.resetDisplaySettings()
-        preferences.menuBarEffect = index == states.count - 1 ? .iridescent : .diffuse
+        if index == states.count - 1 { preferences.menuBarEffect = .iridescent }
     }
     preferences.panelTransparency = state.transparency
     let measurement = PanelContentMeasurement()

@@ -72,7 +72,7 @@ final class PanelPresentationAnimation {
         } else {
             window?.alphaValue = originalAlpha
         }
-        run(to: 1, duration: 0.22, completion: completion)
+        run(to: 1, duration: 0.24, completion: completion)
     }
 
     func reopen(completion: @escaping () -> Void) {
@@ -82,12 +82,12 @@ final class PanelPresentationAnimation {
             completion()
             return
         }
-        run(to: 1, duration: 0.22, completion: completion)
+        run(to: 1, duration: 0.24, completion: completion)
     }
 
     func close(completion: @escaping () -> Void) {
-        // 面板已展开时先停一拍。打开到一半反向时立即接着当前姿态收起。
-        run(to: 0, duration: 0.27, delay: link == nil ? 0.05 : 0, completion: completion)
+        // 已展开时留短暂的停顿；打开到一半则直接反向。
+        run(to: 0, duration: 0.30, delay: link == nil ? 0.028 : 0, completion: completion)
     }
 
     private func run(to target: CGFloat, duration: CFTimeInterval, delay: CFTimeInterval = 0,
@@ -127,15 +127,31 @@ final class PanelPresentationAnimation {
         self.progress = progress
         self.contraction = contraction
         let height = visibleHeight(progress: progress, contraction: contraction)
-        let widthScale = 1 - 0.12 * contraction
+        let widthScale = 1 - 0.12 * contraction * contraction * contraction
         let top = restingFrame.maxY + maximumLift * contraction
         let frame = NSRect(x: contractionAnchorX + (restingFrame.minX - contractionAnchorX) * widthScale,
                            y: top - height, width: restingFrame.width * widthScale, height: height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        window.setFrame(frame, display: false)
-        window.alphaValue = originalAlpha * opacity
+        if window.frame != frame { window.setFrame(frame, display: false) }
+        let alpha = originalAlpha * opacity
+        if window.alphaValue != alpha { window.alphaValue = alpha }
         CATransaction.commit()
+    }
+
+    private func closingProgress(at t: CGFloat) -> CGFloat {
+        // 速度在两端短暂缓入缓出，中间匀速收束，减少每帧需要重排的玻璃面积。
+        let ramp: CGFloat = 0.18
+        let distance: CGFloat
+        if t < ramp {
+            distance = t * t / (2 * ramp)
+        } else if t > 1 - ramp {
+            let remaining = 1 - t
+            distance = 1 - ramp - remaining * remaining / (2 * ramp)
+        } else {
+            distance = t - ramp / 2
+        }
+        return distance / (1 - ramp)
     }
 
     @objc private func step(_ link: CADisplayLink) {
@@ -144,16 +160,25 @@ final class PanelPresentationAnimation {
         let timestamp = max(link.targetTimestamp, link.timestamp)
         guard timestamp >= startTimestamp else { return }
         let t = CGFloat(min(max((timestamp - startTimestamp) / duration, 0), 1))
-        // 从收起端打开时立即推进，避免缓入和透明度叠加成等待感；关闭与反向仍平滑衔接。
-        let isInitialOpening = sourceProgress <= 0.001 && targetProgress == 1
-        let eased = isInitialOpening ? 1 - (1 - t) * (1 - t) : t * t * (3 - 2 * t)
+        // 首次展开快速起步，在自然高度下方轻微越过一次，再回到原位。
+        let isInitialOpening = sourceProgress <= 0.001 && sourceContraction == 0 && targetProgress == 1
+        let remaining = 1 - t
+        let eased: CGFloat
+        if isInitialOpening {
+            eased = 1 + remaining * remaining * (0.50 - 1.50 * remaining)
+        } else if targetProgress == 0 {
+            eased = closingProgress(at: t)
+        } else {
+            eased = t * t * (3 - 2 * t)
+        }
         let progress = t >= 1 ? targetProgress : sourceProgress + (targetProgress - sourceProgress) * eased
         let contraction = t >= 1 ? targetContraction : sourceContraction + (targetContraction - sourceContraction) * eased
         let height = visibleHeight(progress: progress, contraction: contraction)
         let opacity: CGFloat
         if targetProgress == 0 {
             // 收起时玻璃保持可见，直到下沿接近菜单栏；中途反向也不会突然变亮。
-            opacity = min(sourceOpacity, max(0, (height - exitHeight) / 48))
+            let fade = min(max((height - exitHeight) / 138, 0), 1)
+            opacity = min(sourceOpacity, fade * fade * (3 - 2 * fade))
         } else {
             let gainedHeight = height - visibleHeight(progress: sourceProgress, contraction: sourceContraction)
             let fadeDistance = max(1, (restingFrame.height - entryHeight) * 0.10)

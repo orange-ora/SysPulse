@@ -42,17 +42,13 @@ final class NSPopover {
     func performClose(_ sender: Any?) { closes += 1 }
 }
 final class FixtureAnchorAnimation { var cancelled = false; func cancel() { cancelled = true } }
-final class FixtureButton { let layer: CALayer? = CALayer() }
-final class FixtureStatusItem { let button: FixtureButton? = FixtureButton() }
 final class StatusItemController: NSObject {
-    let statusItem = FixtureStatusItem()
     let popover = NSPopover()
     var isPanelOpen = true
     var isAnimating = false
     var isClosingPresentation = false
     var isWaitingForShow = false
     var pendingToggle = false
-    var pendingPanelReceipt = false
     var presentationGeneration = 0
     var presentationAnimation: PanelPresentationAnimation?
     var anchorAnimation: FixtureAnchorAnimation?

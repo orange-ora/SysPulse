@@ -97,10 +97,13 @@ struct DeviceInformationCard: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(PointerCardHover(cornerRadius: 13, borderTint: palette.accent, palette: palette,
-                                   emphasis: isCelebrating ? 0.30 : Double(charge) * 0.025))
+        .modifier(PointerCardHover(cornerRadius: 13, borderTint: palette.accent,
+                                   borderOpacity: 0.64, palette: palette,
+                                   emphasis: isCelebrating ? 0.30 : Double(charge) * 0.025,
+                                   edgeLift: 2, glass: .subtleCard))
         .contentShape(RoundedRectangle(cornerRadius: 13))
     }
 

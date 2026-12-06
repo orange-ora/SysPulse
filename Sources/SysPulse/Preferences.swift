@@ -31,8 +31,8 @@ final class Preferences: ObservableObject {
         static let showGPU = true
         static let refreshInterval = 2.0
         static let menuBarLayout = MenuBarLayout.auto
-        static let menuBarEffect = MenuBarEffect.diffuse
-        static let panelTransparency = 0.89
+        static let menuBarEffect = MenuBarEffect.iridescent
+        static let panelTransparency = 0.80
     }
 
     enum Keys {
@@ -55,7 +55,7 @@ final class Preferences: ObservableObject {
     @Published var showGPU: Bool { didSet { store(showGPU, Keys.showGPU) } }
     @Published var refreshInterval: Double { didSet { store(refreshInterval, Keys.refreshInterval) } }
 
-    /// 面板背景通透度，范围 0...1，默认 0.89；文字与读数不随该设置降低透明度。
+    /// 面板背景通透度，范围 0...1。文字与读数保持原有透明度。
     @Published var panelTransparency: Double {
         didSet {
             let normalized = Self.normalizedPanelTransparency(panelTransparency)
@@ -103,7 +103,7 @@ final class Preferences: ObservableObject {
         // 所以靠下面两个判断区分三种情况：
         //   · 旧 key 存过 → 保留流光或关闭的选择
         //   · 旧 key 没存过、新 key 存过 → 用新值（已经在新版本上设过）
-        //   · 两个都没存过 → 全新用户，使用当前确认的光晕默认背景
+        //   · 两个都没存过 → 使用 DisplayDefaults 中的默认背景
         //
         // ⚠️⚠️ **`didSet` 在 `init` 里不会触发**，所以这里对 `menuBarEffect` 的赋值
         // **不会**自动落盘。凡是"要持久化的迁移结果"都必须显式调 `store(...)` ——
@@ -130,7 +130,7 @@ final class Preferences: ObservableObject {
         }
     }
 
-    /// 有限值限制到 0...1，已存的有效值保持原样；非有限值回退到默认 0.89。
+    /// 有限值限制到 0...1，非有限值回退到 DisplayDefaults 中的默认通透度。
     static func normalizedPanelTransparency(_ value: Double) -> Double {
         guard value.isFinite else { return DisplayDefaults.panelTransparency }
         return min(max(value, 0), 1.0)
