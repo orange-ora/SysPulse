@@ -474,7 +474,7 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
         }
         check(MenuBarEffect.allCases.map { $0.rawValue } == ["off", "glow", "diffuse", "iridescent"],
               "display preferences: all four background choices retain independent stored IDs")
-        check(MenuBarEffect.allCases.map { $0.title } == ["无背景", "流光", "光晕", "星点"],
+        check(MenuBarEffect.allCases.map { $0.title } == ["无背景", "流彩", "柔光", "星点"],
               "display preferences: existing backgrounds remain available alongside liquid glass")
         for effect in [MenuBarEffect.off, .glow, .diffuse, .iridescent] {
             defaults.set(effect.rawValue, forKey: Preferences.Keys.menuBarEffect)
@@ -1129,34 +1129,38 @@ func sysctl(_ mib: UnsafeMutablePointer<Int32>?, _ mibCount: UInt32,
             return Data(bytes: rep.bitmapData!, count: count)
         }
 
-        let wideCapsule = NSSize(width: 215, height: 18.5)
-        let appearance = NSAppearance(named: .aqua)!
-        let backdrop = NSColor(deviceWhite: 0.5, alpha: 1)
-        func glowChroma(at time: Double) -> [Int] {
-            let glow = MenuBarImage.background(size: wideCapsule, appearance: appearance, effect: .glow,
-                                               elapsed: time, rasterize: true)!
-            let pixels = raster(glow, scale: 2, backdrop: backdrop)
-            let width = Int(wideCapsule.width * 2)
-            let row = Int(wideCapsule.height) * width * 4
-            return (0..<width).map { x in
-                let offset = row + x * 4
-                return Int(pixels[offset]) - Int(pixels[offset + 1])
-            }
-        }
-        let initialGlow = glowChroma(at: 0)
-        let advancedGlow = glowChroma(at: 0.5)
-        // A half-second moves the 50 pt/s color bands by 50 pixels at 2x.
-        let travel = 50
-        func displacementError(_ offset: Int) -> Int {
-            (100..<330).reduce(0) { sum, x in
-                sum + abs(initialGlow[x] - advancedGlow[x + offset])
-            }
-        }
-        check(displacementError(travel) * 2 < displacementError(-travel),
-              "glow: color bands travel from left to right in rendered menu bar frames")
-
         for name in [NSAppearance.Name.aqua, .darkAqua] {
             let appearance = NSAppearance(named: name)!
+            let wideCapsule = NSSize(width: 215, height: 18.5)
+            func glowPixels(at time: Double) -> Data {
+                let glow = MenuBarImage.background(size: wideCapsule, appearance: appearance, effect: .glow,
+                                                   elapsed: time, rasterize: true)!
+                return raster(glow, scale: 2, backdrop: .clear)
+            }
+            let initial = glowPixels(at: 0)
+            let advanced = glowPixels(at: 0.5)
+            let later = glowPixels(at: 5.0)
+            let changedHalfSecond = zip(initial, advanced).filter { abs(Int($0) - Int($1)) > 4 }.count
+            let changedFiveSeconds = zip(initial, later).filter { abs(Int($0) - Int($1)) > 4 }.count
+            check(changedHalfSecond > 100 && changedFiveSeconds > 200,
+                  "\(name.rawValue)/glow: caustic filaments animate across successive rendered frames")
+
+            let alpha = stride(from: 3, to: initial.count, by: 4).map { initial[$0] }
+            let translucentGlass = alpha.filter { (80..<138).contains($0) }.count
+            check(alpha.first == 0 && alpha.last == 0 && translucentGlass > alpha.count / 2,
+                  "\(name.rawValue)/glow: translucent color covers most of the capsule")
+
+            // Measure highlights relative to the body tint so adjusting the glass does not count as a flash.
+            let tintOpacity = Double(alpha.sorted()[alpha.count / 4]) / 255
+            let highlightOpacity = tintOpacity + (1 - tintOpacity) * 0.36
+            for (frame, time) in [(initial, 0.0), (advanced, 0.5), (later, 5.0)] {
+                let brightCyanArea = stride(from: 0, to: frame.count, by: 4).filter { pixel in
+                    Double(frame[pixel + 3]) / 255 > highlightOpacity && frame[pixel + 1] > frame[pixel]
+                }.count
+                check(brightCyanArea * 100 < alpha.count,
+                      "\(name.rawValue)/glow at \(time)s: bright cyan coverage stays below one percent")
+            }
+
             for effect in [MenuBarEffect.diffuse, .glow] {
                 for scale: CGFloat in [1, 1.5, 2, 3] {
                     let matches = [NSSize(width: 215, height: 18.5), NSSize(width: 118, height: 32),

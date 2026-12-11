@@ -184,7 +184,7 @@ def workflow_checks():
         (docs / 'UPDATE-v9.8.7.md').write_text('# Fixture update report\n')
         # Real image files model the screenshots/previews available in the checkout.
         png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
-        images = ['menubar-stars-v9.8.7.png', 'menubar-stars-compact-v9.8.7.png',
+        images = ['menubar-flow-v9.8.7.png', 'menubar-stars-v9.8.7.png', 'menubar-stars-compact-v9.8.7.png',
                   'panel-v9.8.7.png', 'settings-v9.8.7.png', 'memory-detail-v9.8.7.png']
         for filename in images:
             (docs / filename).write_bytes(png)
@@ -220,9 +220,10 @@ def workflow_checks():
               'https://raw.githubusercontent.com/fixture/SysPulse/v9.8.7/docs/panel-v9.8.7.png' in notes and
               'https://raw.githubusercontent.com/fixture/SysPulse/v9.8.7/docs/settings-v9.8.7.png' in notes,
               'CI release report, install links and screenshots use the version tag')
-        check('https://raw.githubusercontent.com/fixture/SysPulse/v9.8.7/docs/menubar-stars-v9.8.7.png' in notes and
+        check('https://raw.githubusercontent.com/fixture/SysPulse/v9.8.7/docs/menubar-flow-v9.8.7.png' in notes and
+              'https://raw.githubusercontent.com/fixture/SysPulse/v9.8.7/docs/menubar-stars-v9.8.7.png' in notes and
               'https://raw.githubusercontent.com/fixture/SysPulse/v9.8.7/docs/menubar-stars-compact-v9.8.7.png' in notes and
-              '不是原生菜单栏截图' in notes and 'v9.8.6.png' not in notes,
+              '在受控底色上渲染' in notes and 'v9.8.6.png' not in notes,
               'CI includes available current previews with truthful render labeling and excludes historical images')
         # Missing images are deliberately optional: verify both present and absent paths.
         for filename in images:

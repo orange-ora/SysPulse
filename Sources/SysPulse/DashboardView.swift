@@ -450,7 +450,11 @@ struct DashboardView: View {
                 options: MenuBarEffect.allCases.map { ($0, $0.title) },
                 label: "菜单栏背景", palette: palette,
                 optionHelp: { effect in
-                    effect == .iridescent ? "星点随水纹在通透玻璃中流动" : effect.title
+                    switch effect {
+                    case .glow: return "冰青水纹带动细雪漂移"
+                    case .iridescent: return "星点随水纹在通透玻璃中流动"
+                    default: return effect.title
+                    }
                 },
                 optionIdentifier: { "panel.effect.\($0.rawValue)" })
         }

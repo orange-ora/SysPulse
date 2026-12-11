@@ -220,10 +220,16 @@ enum MenuBarImage {
     private static var frozenStarImage: NSImage?
     private static var frozenStarForeground: NSImage?
 
+    struct ParticleWake {
+        let origin: CGPoint
+        let direction: CGVector
+        let amplitude: CGFloat
+    }
+
     static func background(size: NSSize, appearance: NSAppearance?, effect: MenuBarEffect,
                            elapsed: Double?, foreground: NSImage? = nil, includesStars: Bool = true,
                            includesSilks: Bool = true, backingScale: CGFloat = 2,
-                           rasterize: Bool = false) -> NSImage? {
+                           rasterize: Bool = false, particleWakes: [ParticleWake] = []) -> NSImage? {
         guard effect != .off, size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else { return nil }
         if effect == .iridescent || rasterize {
@@ -246,9 +252,17 @@ enum MenuBarImage {
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = context
             context.cgContext.scaleBy(x: scale, y: scale)
+            // 像素对齐时直接写入最终帧，省掉一次底图分配和拷贝。
+            let pixelAligned = scale <= 4 && size.width * scale == CGFloat(width) && size.height * scale == CGFloat(height)
             let draw = {
-                drawEffect(size: size, appearance: appearance, effect: effect, elapsed: elapsed,
-                           foreground: foreground, includesStars: includesStars, includesSilks: includesSilks)
+                if effect == .glow && pixelAligned {
+                    drawGlow(size: size, appearance: appearance, elapsed: elapsed, foreground: foreground,
+                             particleWakes: particleWakes, destination: (bytes, scale))
+                } else {
+                    drawEffect(size: size, appearance: appearance, effect: effect, elapsed: elapsed,
+                               foreground: foreground, includesStars: includesStars, includesSilks: includesSilks,
+                               particleWakes: particleWakes)
+                }
             }
             if let appearance { appearance.performAsCurrentDrawingAppearance(draw) }
             else { draw() }
@@ -268,7 +282,8 @@ enum MenuBarImage {
         let image = NSImage(size: size, flipped: false) { _ in
             let draw = {
                 drawEffect(size: size, appearance: appearance, effect: effect, elapsed: elapsed,
-                           foreground: foreground, includesStars: includesStars, includesSilks: includesSilks)
+                           foreground: foreground, includesStars: includesStars, includesSilks: includesSilks,
+                           particleWakes: particleWakes)
             }
             if let appearance { appearance.performAsCurrentDrawingAppearance(draw) }
             else { draw() }
@@ -281,7 +296,8 @@ enum MenuBarImage {
     /// 各背景独立绘制；星点模式的水纹与微粒共用同一时间，水色与字面保持稳定。
     static func drawEffect(size: NSSize, appearance: NSAppearance? = nil,
                            effect: MenuBarEffect, elapsed: Double?, foreground: NSImage? = nil,
-                           includesStars: Bool = true, includesSilks: Bool = true) {
+                           includesStars: Bool = true, includesSilks: Bool = true,
+                           particleWakes: [ParticleWake] = []) {
         guard effect != .off, size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else { return }
         if effect == .iridescent {
@@ -291,7 +307,9 @@ enum MenuBarImage {
         }
         guard let elapsed, elapsed.isFinite else { return }
         switch effect {
-        case .glow: drawGlow(size: size, elapsed: elapsed)
+        case .glow:
+            drawGlow(size: size, appearance: appearance, elapsed: elapsed, foreground: foreground,
+                     particleWakes: particleWakes)
         case .diffuse: drawDiffuse(size: size, elapsed: elapsed)
         case .off, .iridescent: return
         }
@@ -464,22 +482,51 @@ enum MenuBarImage {
         }
     }
 
-    /// 五缕短而细的挑染，端部自然淡出；不发光，也不做横向扫动。
-    private static func drawLiquidSilks(in cg: CGContext, size: NSSize, dark: Bool) {
-        let gold = NSColor(calibratedRed: 1, green: 0.84, blue: 0.50, alpha: 1)
-        let lilac = NSColor(calibratedRed: 0.68, green: 0.51, blue: 0.95, alpha: 1)
-        let cyan = NSColor(calibratedRed: 0.30, green: 0.84, blue: 0.96, alpha: 1)
-        let rose = NSColor(calibratedRed: 0.94, green: 0.57, blue: 0.76, alpha: 1)
+    private enum LiquidSilkPalette {
+        static let gold = NSColor(calibratedRed: 1, green: 0.84, blue: 0.50, alpha: 1)
+        static let lilac = NSColor(calibratedRed: 0.68, green: 0.51, blue: 0.95, alpha: 1)
+        static let cyan = NSColor(calibratedRed: 0.30, green: 0.84, blue: 0.96, alpha: 1)
+        static let rose = NSColor(calibratedRed: 0.94, green: 0.57, blue: 0.76, alpha: 1)
+        static let backgroundStops = [gold, lilac, cyan, rose].map { tint in
+            let red = Double(tint.redComponent)
+            let green = Double(tint.greenComponent)
+            let blue = Double(tint.blueComponent)
+            // 青蓝已经足够鲜明，避免和横光叠出更大片的亮斑。
+            guard tint != cyan else { return (red: red, green: green, blue: blue) }
+            let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+            let chromaGain = 1.30
+            func enhance(_ channel: Double) -> Double {
+                min(1, max(0, luminance + (channel - luminance) * chromaGain))
+            }
+            return (red: enhance(red), green: enhance(green), blue: enhance(blue))
+        }
+    }
+
+    private struct LiquidSilkStroke {
+        let start: CGPoint
+        let end: CGPoint
+        let path: CGPath
+        let gradient: CGGradient
+    }
+
+    private static var cachedLiquidSilks: (size: NSSize, dark: Bool, intensity: CGFloat, strokes: [LiquidSilkStroke])?
+
+    private static func liquidSilkStrokes(size: NSSize, dark: Bool, intensity: CGFloat) -> [LiquidSilkStroke] {
+        if let cached = cachedLiquidSilks, cached.size == size, cached.dark == dark, cached.intensity == intensity {
+            return cached.strokes
+        }
         let middleY: CGFloat = size.height > 25 ? 0.48 : 0.88
         let upperY: CGFloat = size.height > 25 ? 0.93 : 0.91
         let strands: [(start: CGFloat, end: CGFloat, y: CGFloat, endY: CGFloat, tint: NSColor)] = [
-            (0.02, 0.31, middleY, middleY - 0.02, gold),
-            (0.41, 0.73, upperY, upperY - 0.01, gold),
-            (0.17, 0.48, upperY - 0.02, upperY, lilac),
-            (0.57, 0.91, middleY - 0.01, middleY + 0.01, cyan),
-            (0.76, 1.03, upperY, upperY - 0.04, rose)
+            (0.02, 0.31, middleY, middleY - 0.02, LiquidSilkPalette.gold),
+            (0.41, 0.73, upperY, upperY - 0.01, LiquidSilkPalette.gold),
+            (0.17, 0.48, upperY - 0.02, upperY, LiquidSilkPalette.lilac),
+            (0.57, 0.91, middleY - 0.01, middleY + 0.01, LiquidSilkPalette.cyan),
+            (0.76, 1.03, upperY, upperY - 0.04, LiquidSilkPalette.rose)
         ]
-        for strand in strands {
+        let alpha = (dark ? 0.48 : 0.40) * intensity
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let strokes = strands.compactMap { strand -> LiquidSilkStroke? in
             let start = CGPoint(x: size.width * strand.start, y: size.height * strand.y)
             let end = CGPoint(x: size.width * strand.end, y: size.height * strand.endY)
             let span = end.x - start.x
@@ -488,20 +535,29 @@ enum MenuBarImage {
             path.addCurve(to: end,
                           control1: CGPoint(x: start.x + span * 0.32, y: start.y - size.height * 0.06),
                           control2: CGPoint(x: start.x + span * 0.68, y: end.y + size.height * 0.06))
-            let alpha: CGFloat = dark ? 0.48 : 0.40
             let colors = [strand.tint.withAlphaComponent(0), strand.tint.withAlphaComponent(alpha),
                           strand.tint.withAlphaComponent(alpha * 0.88), strand.tint.withAlphaComponent(0)]
+            guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors.map { $0.cgColor } as CFArray,
+                                            locations: [0, 0.22, 0.76, 1]) else { return nil }
+            return LiquidSilkStroke(start: start, end: end, path: path, gradient: gradient)
+        }
+        if strokes.count == strands.count {
+            cachedLiquidSilks = (size, dark, intensity, strokes)
+        }
+        return strokes
+    }
+
+    /// 五缕短而细的挑染，端部自然淡出；不发光，也不做横向扫动。
+    private static func drawLiquidSilks(in cg: CGContext, size: NSSize, dark: Bool,
+                                       lineWidth: CGFloat = 0.35, intensity: CGFloat = 1) {
+        for stroke in liquidSilkStrokes(size: size, dark: dark, intensity: intensity) {
             cg.saveGState()
-            cg.setLineWidth(0.35)
+            cg.setLineWidth(lineWidth)
             cg.setLineCap(.round)
-            cg.addPath(path)
+            cg.addPath(stroke.path)
             cg.replacePathWithStrokedPath()
             cg.clip()
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                         colors: colors.map { $0.cgColor } as CFArray,
-                                         locations: [0, 0.22, 0.76, 1]) {
-                cg.drawLinearGradient(gradient, start: start, end: end, options: [])
-            }
+            cg.drawLinearGradient(stroke.gradient, start: stroke.start, end: stroke.end, options: [])
             cg.restoreGState()
         }
     }
@@ -759,94 +815,556 @@ enum MenuBarImage {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    /// 流光层：**整条背景**都在流动的彩色渐变，铺在指标文字底下。
-    ///
-    /// - `elapsed` 为 nil 表示不画（功能关闭），否则按连续经过秒数推进。
-    /// - 彩色部分：沿横向放 **3 组颜色带、相位各差 120°**，每组用一个正弦"包"控制明暗——
-    ///   正弦一明一暗就是一道色带，三组错开就表现为**整条上此起彼伏的彩色流动**，
-    ///   而不是一道光从左扫到右。纯计算 + 一次 `NSGradient.draw`，很便宜。
-    /// - 曾经在光带之上"手搓"过玻璃质感（顶部高光 + 亮边 + 底缘暗边），后来按需求去掉了；
-    ///   想恢复的话见 `Backups/MenuBarImage.swift.流光-v3.5-亮且浓-2026-09-16`。
-    /// - 彩色部分**只横向渐变**（`angle: 0`）：竖向恒定，否则那点高度会从紫到蓝糊掉。
-    ///   竖向的变化交给上面那层"水波"（`drawRipple`）用明暗做，而不是让色相在竖向也变。
-    static func drawGlow(size: NSSize, elapsed: Double?) {
-        guard let elapsed else { return }
-        // 三组色相：蓝 → 紫 → 青，互相错开，流动时颜色一直在变
-        let baseHues: [CGFloat] = [0.58, 0.75, 0.50]
-        let cycle: CGFloat = 240          // 一组色带的波长（pt）
-        let turns: CGFloat = 2.5          // 每 12 秒推进 2.5 个波长，保持原速度
-        let phase = (elapsed / effectGlowCycleSeconds * Double(turns)).truncatingRemainder(dividingBy: 1)
-        let samples = 14
+    // MARK: - 流彩（玻璃底、水纹与粒子，存储键 `.glow`）
 
-        var colors: [NSColor] = []
-        var locations: [CGFloat] = []
-        for i in 0...samples {
-            let u = CGFloat(i) / CGFloat(samples)
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            for (index, baseHue) in baseHues.enumerated() {
-                let offset = CGFloat(index) / CGFloat(baseHues.count)
-                // 相位向前时，同一条色带移向更大的 x（屏幕右侧）。
-                let s = sin(2 * .pi * (u / cycle * size.width - CGFloat(phase) + offset))
-                var hue = (baseHue + s * 0.06).truncatingRemainder(dividingBy: 1)
-                if hue < 0 { hue += 1 }
-                let color = NSColor(hue: hue, saturation: 1.08, brightness: 1.25, alpha: 1)
-                let k = pow((s + 1) / 2, 1.6) * 0.95   // 正弦起落，压一点低端 → 色带更分明
-                r += color.redComponent * k
-                g += color.greenComponent * k
-                b += color.blueComponent * k
-                a += k
-            }
-            colors.append(NSColor(red: min(r, 1), green: min(g, 1), blue: min(b, 1), alpha: min(a, 1) * 0.60))
-            locations.append(u)
-        }
-
-        let rect = NSRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: size.height / 2, yRadius: size.height / 2)
-        NSGradient(colors: colors, atLocations: locations, colorSpace: .deviceRGB)?
-            .draw(in: path, angle: 0)
-
-        // 彩色光带之上再叠一层"水波"（明暗起伏），见 drawRipple 的注释
-        drawRipple(size: size, elapsed: elapsed)
+    private static let causticLUTCount = 2048
+    private static let causticLUTMask = 2047
+    private static let causticQuarterLUT = causticLUTCount / 4
+    private static let causticInvTwoPi = Double(causticLUTCount) / (2.0 * Double.pi)
+    private static let causticSinLUT: [Double] = (0..<causticLUTCount).map {
+        sin(Double($0) * (2.0 * Double.pi / Double(causticLUTCount)))
     }
 
-    /// 水波起伏层：在彩色光带**之上**叠一层明暗波纹，波面略微倾斜、相位随时间上下推移 ——
-    /// 于是在"颜色横向流动"之外，多出**上下起伏**的观感（2026-09-16 按需求加的）。
-    ///
-    /// 实现上只多花**一次** `NSGradient.draw`（不是把画面切成很多横条去逐条画）：
-    /// 一条竖向、略斜的渐变，白 / 黑交替若干道 —— 白色提亮、黑色压暗，叠在光带上就是起伏；
-    /// `elapsed` 随时间推移 = 波纹在上下走。开销与原来同一量级（实测见 README.dev.md 开销表）。
-    ///
-    /// 可调参数（都在函数里，改完 `./build.sh` 即可）：
-    /// - `bands`  竖直方向上有几道波纹（越大越密；1.1 ≈ 上下一道明 + 一道暗）
-    /// - `travel` 一相位周期（12 秒）内波纹上下走几道 —— 越大越快
-    /// - `strength` 起伏强度（明暗幅度）：0.10 很含蓄、0.18 明显、0.30 会有点晃眼
-    /// - `waveAngle` 渐变轴的角度：**必须接近 90°（竖直）**，条纹才是横着的、随时间上下走；
-    ///   90° 完全水平如百叶窗，偏一点更像水波。⚠️ 一开始写成 14°（接近横向），
-    ///   结果等于又叠了一层横向条纹、竖向几乎没有起伏（离屏量测的竖向落差只有 0.02~0.04）。
-    static func drawRipple(size: NSSize, elapsed: Double?) {
-        guard let elapsed else { return }
-        let bands: CGFloat = 1.1
-        let travel: CGFloat = 2.0
-        let phase = (elapsed / effectGlowCycleSeconds * Double(travel)).truncatingRemainder(dividingBy: 1)
-        let strength: CGFloat = 0.12
-        let waveAngle: CGFloat = 78
-        let samples = 12
+    @inline(__always)
+    private static func causticSin(_ rad: Double) -> Double {
+        let pos = rad * causticInvTwoPi
+        let base = floor(pos)
+        let i0 = Int(base) & causticLUTMask
+        let s0 = causticSinLUT[i0]
+        let s1 = causticSinLUT[(i0 + 1) & causticLUTMask]
+        return s0 + (s1 - s0) * (pos - base)
+    }
 
-        var colors: [NSColor] = []
-        var locations: [CGFloat] = []
-        for i in 0...samples {
-            let u = CGFloat(i) / CGFloat(samples)
-            let s = sin(2 * .pi * (u * bands + CGFloat(phase)))
-            // 正半周提亮、负半周压暗：一个正弦就是一明一暗一道波纹
-            colors.append(s >= 0 ? NSColor(white: 1, alpha: s * strength)
-                                 : NSColor(white: 0, alpha: -s * strength))
-            locations.append(u)
+    @inline(__always)
+    private static func causticCos(_ rad: Double) -> Double {
+        let pos = rad * causticInvTwoPi
+        let base = floor(pos)
+        let i0 = (Int(base) + causticQuarterLUT) & causticLUTMask
+        let s0 = causticSinLUT[i0]
+        let s1 = causticSinLUT[(i0 + 1) & causticLUTMask]
+        return s0 + (s1 - s0) * (pos - base)
+    }
+
+    /// 柔和距离衰减字周保护区：避免硬二值 2px 方块在字符外沿造成糊暗残影。
+    private static func softCausticTextMask(rgba: UnsafePointer<UInt8>, width: Int, height: Int) -> [UInt8] {
+        var soft = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let row = y * width
+            for x in 0..<width where rgba[(row + x) * 4 + 3] > 12 {
+                for dy in max(-2, -y)...min(2, height - 1 - y) {
+                    let dstRow = (y + dy) * width
+                    for dx in max(-2, -x)...min(2, width - 1 - x) {
+                        let d2 = dx * dx + dy * dy
+                        guard d2 <= 4 else { continue }
+                        let value: UInt8 = d2 == 0 ? 255 : (d2 <= 1 ? 150 : 60)
+                        let idx = dstRow + x + dx
+                        if value > soft[idx] { soft[idx] = value }
+                    }
+                }
+            }
+        }
+        return soft
+    }
+
+    private struct CausticLayoutKey: Equatable {
+        let width: Int
+        let height: Int
+        let scale: CGFloat
+        let dark: Bool
+        let foregroundID: ObjectIdentifier?
+    }
+
+    private struct CausticRowSpan {
+        let py: Int
+        let xStart: Int
+        let xEnd: Int
+        let offset: Int
+    }
+
+    private struct CausticLayout {
+        let width: Int
+        let scale: Double
+        let rows: [CausticRowSpan]
+        let cov: [Double]
+        let rim: [Double]
+        let glyphAttenuation: [Double]
+        let columns: [(phase: Double, red: Double, green: Double, blue: Double)]
+    }
+
+    private static var cachedCausticKey: CausticLayoutKey?
+    private static var cachedCausticLayout: CausticLayout?
+    private static var cachedCausticForeground: NSImage?
+
+    private static func causticLayout(size: NSSize, scale: CGFloat, dark: Bool, foreground: NSImage?) -> CausticLayout {
+        let w = max(1, Int(ceil(size.width * scale)))
+        let h = max(1, Int(ceil(size.height * scale)))
+        let key = CausticLayoutKey(
+            width: w, height: h, scale: scale, dark: dark,
+            foregroundID: foreground.map { ObjectIdentifier($0) }
+        )
+        if key == cachedCausticKey, let cached = cachedCausticLayout {
+            return cached
         }
 
-        let rect = NSRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: size.height / 2, yRadius: size.height / 2)
-        NSGradient(colors: colors, atLocations: locations, colorSpace: .deviceRGB)?
-            .draw(in: path, angle: waveAngle)
+        // 只在排版或采样文字变化时重算一次字面保护区与胶囊 SDF 覆盖，动画帧直接复用。
+        let maskFlat: [UInt8]? = {
+            guard let foreground else { return nil }
+            guard let fbmp = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32
+            ),
+                  let fbytes = fbmp.bitmapData,
+                  let fctx = NSGraphicsContext(bitmapImageRep: fbmp) else { return nil }
+            fbytes.initialize(repeating: 0, count: w * h * 4)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = fctx
+            foreground.draw(in: NSRect(x: 0, y: 0, width: w, height: h), from: .zero, operation: .copy, fraction: 1)
+            fctx.flushGraphics()
+            NSGraphicsContext.restoreGraphicsState()
+            return softCausticTextMask(rgba: UnsafePointer(fbytes), width: w, height: h)
+        }()
+
+        let sc = Double(scale)
+        let invScale = 1.0 / sc
+        let capW = Double(size.width) - 1.3
+        let capH = Double(size.height) - 1.3
+        let radius = min(capW, capH) * 0.5
+        let cx = Double(size.width) * 0.5
+        let cy = Double(size.height) * 0.5
+        let halfInnerW = capW * 0.5 - radius
+        let halfInnerH = capH * 0.5 - radius
+        let sizeH = max(1.0, Double(size.height))
+        let rimOpacity = dark ? 0.20 : 0.21
+
+        var rows: [CausticRowSpan] = []
+        rows.reserveCapacity(h)
+        var covArr: [Double] = []
+        var rimArr: [Double] = []
+        var attenuationArr: [Double] = []
+        let approx = w * h
+        covArr.reserveCapacity(approx)
+        rimArr.reserveCapacity(approx)
+        attenuationArr.reserveCapacity(approx)
+
+        for py in 0..<h {
+            let y = (Double(py) + 0.5) * invScale
+            let topness = 1.0 - y / sizeH
+            let yMenFactor = 0.28 + 0.72 * topness
+            let qy = abs(y - cy) - halfInnerH
+            let qyPos = max(qy, 0)
+            let qyPosSq = qyPos * qyPos
+            var xStart = -1
+            var xEnd = -1
+            let startOffset = covArr.count
+
+            for px in 0..<w {
+                let x = (Double(px) + 0.5) * invScale
+                let qx = abs(x - cx) - halfInnerW
+                let qxPos = max(qx, 0)
+                let dist = sqrt(qxPos * qxPos + qyPosSq) + min(max(qx, qy), 0) - radius
+                let c = min(1.0, max(0.0, 0.5 - dist * 1.6))
+                if c > 0 {
+                    if xStart < 0 { xStart = px }
+                    xEnd = px
+                    covArr.append(c)
+                    let innerDist = max(0.0, -dist)
+                    // 紧贴 0.6pt 锐利晶边高光，代替原先较宽的漫雾边
+                    rimArr.append(exp(-innerDist * 3.4) * yMenFactor * rimOpacity)
+                    let blk = maskFlat.map { Double($0[py * w + px]) / 255.0 } ?? 0
+                    attenuationArr.append(1.0 - 0.46 * blk)
+                } else if xStart >= 0 {
+                    break
+                }
+            }
+            if xStart >= 0 {
+                rows.append(CausticRowSpan(py: py, xStart: xStart, xEnd: xEnd, offset: startOffset))
+            }
+        }
+
+        let stops = LiquidSilkPalette.backgroundStops
+        let last = stops.count - 1
+        let columns = (0..<w).map { px in
+            let position = (Double(px) + 0.5) * invScale
+            let x = min(1, position / Double(size.width)) * Double(last)
+            let index = min(last - 1, Int(x))
+            let fraction = x - Double(index)
+            // 五次平滑插值让色区保留更多原色，交界仍连续过渡。
+            let blend = fraction * fraction * fraction * (fraction * (fraction * 6 - 15) + 10)
+            let start = stops[index]
+            let end = stops[index + 1]
+            return (phase: position * 0.115,
+                    red: start.red + (end.red - start.red) * blend,
+                    green: start.green + (end.green - start.green) * blend,
+                    blue: start.blue + (end.blue - start.blue) * blend)
+        }
+        let layout = CausticLayout(
+            width: w, scale: sc,
+            rows: rows, cov: covArr, rim: rimArr, glyphAttenuation: attenuationArr, columns: columns
+        )
+        cachedCausticKey = key
+        cachedCausticLayout = layout
+        cachedCausticForeground = foreground
+        return layout
+    }
+
+    private struct CausticSnowflake {
+        let originX: Double
+        let originY: Double
+        let speed: Double
+        let phase: Double
+        let radius: CGFloat
+    }
+
+    private static let causticDensityLimit = 72
+    private static let causticSnowLimit = causticDensityLimit * 3 / 10
+    private static let causticVioletSnowLimit = 180
+    private static let causticGoldSnowLimit = causticVioletSnowLimit * 2 / 3
+    private static let causticColoredSnowLimit = causticVioletSnowLimit + causticGoldSnowLimit
+    private static let causticSnowflakes: [CausticSnowflake] = (0..<(causticSnowLimit + causticColoredSnowLimit * 2)).map { index in
+        func scatter(_ offset: Double) -> Double {
+            let value = sin(Double(index) * 127.1 + offset) * 43758.5453
+            return value - floor(value)
+        }
+        let speed = (1.2 + 5.1 * scatter(39)) * (scatter(103) < 0.5 ? -1 : 1)
+        let radius = index.isMultiple(of: 4) ? 0.86 + 0.43 * scatter(83) : 0.33 + 0.22 * scatter(83)
+        return CausticSnowflake(originX: scatter(11), originY: scatter(29), speed: speed,
+                               phase: scatter(57) * 2 * .pi, radius: radius)
+    }
+
+    private static func causticRowPhase(y: Double, time: Double) -> Double {
+        y * 0.165 - time * 1.08 + 0.35 * causticSin(time * 0.45 + y * 0.09)
+    }
+
+    private static func causticCrossPhase(x: Double, time: Double) -> Double {
+        0.35 * causticCos(time * 0.38 + x * 0.05) + x * 0.088 + time * 0.92
+    }
+
+    private static func causticSecondaryPhase(x: Double, time: Double) -> Double {
+        causticSin(x * 0.045 + time * 0.68) * 1.4 + x * 0.072 - time * 0.75
+    }
+
+    private static let causticGlintGradients: (light: CGGradient?, dark: CGGradient?) = {
+        func gradient(tint: NSColor, core: NSColor) -> CGGradient? {
+            let colors = [tint.withAlphaComponent(0), tint.withAlphaComponent(0.24),
+                          core, tint.withAlphaComponent(0.19), tint.withAlphaComponent(0)]
+            return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: colors.map { $0.cgColor } as CFArray, locations: [0, 0.32, 0.66, 0.81, 1])
+        }
+        let cyan = NSColor(calibratedRed: 0.12, green: 0.59, blue: 0.80, alpha: 1)
+        let ice = NSColor(calibratedRed: 0.64, green: 0.90, blue: 1, alpha: 1)
+        return (gradient(tint: cyan, core: cyan.withAlphaComponent(0.58)),
+                gradient(tint: ice, core: ice.withAlphaComponent(0.57)))
+    }()
+
+    /// 横光沿胶囊流动，短暂亮起后收回；亮度和水纹弯曲、悬停分开。
+    private static func drawCausticGlints(in cg: CGContext, size: NSSize, elapsed: Double, dark: Bool) {
+        guard let gradient = dark ? causticGlintGradients.dark : causticGlintGradients.light else { return }
+        let middleLane: CGFloat = size.height > 25 ? 0.50 : 0.83
+        let lanes: [(origin: Double, y: CGFloat, speed: CGFloat, length: CGFloat, period: Double)] = [
+            (0.26, 0.87, 19, 29, 2.8),
+            (0.63, 0.14, 16, 25, 3.7),
+            (0.81, middleLane, 24, 20, 3.1)
+        ]
+        for lane in lanes {
+            let phase = elapsed.truncatingRemainder(dividingBy: lane.period) * (2 * .pi / lane.period)
+                + lane.origin * 7
+            let pulse = 0.5 + 0.5 * cos(phase)
+            let center = liquidFlowPosition(origin: lane.origin, span: size.width + 32,
+                                            speed: lane.speed, time: elapsed) - 16
+            let length = min(lane.length, size.width * 0.38) * (0.82 + 0.18 * pulse)
+            let y = lane.y * size.height + 0.35 * sin(phase - 0.4)
+            let start = CGPoint(x: center - length / 2, y: y)
+            let end = CGPoint(x: center + length / 2, y: y)
+            let shape = CGMutablePath()
+            shape.move(to: start)
+            shape.addQuadCurve(to: end, control: CGPoint(x: center + length * 0.11, y: y + 1.15))
+            shape.addQuadCurve(to: start, control: CGPoint(x: center + length * 0.11, y: y - 1.15))
+            shape.closeSubpath()
+
+            cg.saveGState()
+            cg.setAlpha(0.16 + 0.84 * pulse * pulse)
+            cg.addPath(shape)
+            cg.clip()
+            cg.drawLinearGradient(gradient, start: start, end: end, options: [])
+            cg.restoreGState()
+        }
+    }
+
+    private static func addCausticStar(to path: CGMutablePath, center: CGPoint, radius: CGFloat) {
+        let x = center.x
+        let y = center.y
+        let waist = radius * 0.22
+        let horizontal = radius * 0.74
+        path.addLines(between: [
+            CGPoint(x: x, y: y + radius), CGPoint(x: x + waist, y: y + waist),
+            CGPoint(x: x + horizontal, y: y), CGPoint(x: x + waist, y: y - waist),
+            CGPoint(x: x, y: y - radius), CGPoint(x: x - waist, y: y - waist),
+            CGPoint(x: x - horizontal, y: y), CGPoint(x: x - waist, y: y + waist)
+        ])
+        path.closeSubpath()
+    }
+
+    private struct CausticParticleColors {
+        let fineStar: CGColor
+        let grain: CGColor
+        let crystal: CGColor
+        let gold: CGColor
+        let violet: CGColor
+        let brightStar: CGColor
+
+        init(dark: Bool) {
+            let tint = dark ? NSColor(calibratedRed: 0.85, green: 0.96, blue: 1, alpha: 1)
+                            : NSColor(calibratedRed: 0.26, green: 0.55, blue: 0.70, alpha: 1)
+            grain = tint.withAlphaComponent(dark ? 0.48 : 0.46).cgColor
+            crystal = tint.withAlphaComponent(dark ? 0.64 : 0.58).cgColor
+            fineStar = (dark ? NSColor(calibratedRed: 0.88, green: 0.81, blue: 1, alpha: 0.55)
+                             : NSColor(calibratedRed: 0.63, green: 0.37, blue: 0.70, alpha: 0.46)).cgColor
+            gold = (dark ? NSColor(calibratedRed: 0.99, green: 0.72, blue: 0.31, alpha: 0.80)
+                         : NSColor(calibratedRed: 0.72, green: 0.45, blue: 0.09, alpha: 0.74)).cgColor
+            violet = (dark ? NSColor(calibratedRed: 0.76, green: 0.51, blue: 1, alpha: 0.83)
+                           : NSColor(calibratedRed: 0.41, green: 0.17, blue: 0.77, alpha: 0.78)).cgColor
+            brightStar = (dark ? NSColor(calibratedRed: 0.97, green: 0.92, blue: 1, alpha: 0.85)
+                               : NSColor(calibratedRed: 0.69, green: 0.32, blue: 0.70, alpha: 0.80)).cgColor
+        }
+    }
+
+    private static let causticParticleColors = (light: CausticParticleColors(dark: false),
+                                                 dark: CausticParticleColors(dark: true))
+
+    private static func drawCausticDetails(in cg: CGContext, size: NSSize, elapsed: Double, time: Double,
+                                           dark: Bool, foreground: NSImage?, particleWakes: [ParticleWake]) {
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.65, dy: 0.65)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let radius = min(rect.width, rect.height) / 2
+        let density = min(causticDensityLimit, max(12, Int(rect.width * rect.height / 118)))
+        let count = density * 3 / 10
+        // 紧凑布局也保留足够的彩色雪点，读数附近由文字遮罩留白。
+        let violetCount = max(60, density * causticVioletSnowLimit / causticDensityLimit)
+        let goldCount = violetCount * 2 / 3
+        let goldStart = count + violetCount
+        let starCount = violetCount + goldCount
+        let starStart = count + starCount
+        let grains = CGMutablePath()
+        let violetGrains = CGMutablePath()
+        let goldGrains = CGMutablePath()
+        let fineStars = CGMutablePath()
+        let brightStars = CGMutablePath()
+        let crystals = CGMutablePath()
+        let inverseReachX = 1 / min(size.width * 0.40, 38)
+        let inverseReachY = 1 / max(size.height * 0.70, 12)
+        let maxPush = min(size.width * 0.11, 7)
+        let maxLift = min(size.height * 0.11, 2)
+        let driftSpan = size.width + 16
+        for (index, flake) in causticSnowflakes.prefix(starStart + starCount).enumerated() {
+            let driftPeriod = 4.2 + 6.4 * flake.originX
+            let driftAngle = elapsed.truncatingRemainder(dividingBy: driftPeriod) * (2 * .pi / driftPeriod)
+            let wandering = 3.9 * causticSin(driftAngle + flake.phase) + 1.5 * causticCos(2 * driftAngle - flake.phase)
+            let x = liquidFlowPosition(origin: flake.originX + wandering / driftSpan, span: driftSpan,
+                                       speed: flake.speed, time: elapsed) - 8
+            // 位图的水纹从上向下计行。雪粒用同一坐标采样，再转回 CGContext 坐标。
+            let y = size.height * (0.14 + 0.72 * flake.originY)
+                + 1.55 * causticCos(driftAngle - flake.phase) + 0.65 * causticSin(2 * driftAngle + flake.phase)
+            let primary = x * 0.115 + causticRowPhase(y: y, time: time)
+            let cross = causticCrossPhase(x: x, time: time) - y * 0.205
+            let secondary = causticSecondaryPhase(x: x, time: time) + y * 0.55 * 0.072
+            let wave = primary + 0.52 * causticCos(cross)
+            let eddy = secondary - 0.45 * causticSin(primary)
+            let sweep = causticCos(wave)
+            let curl = causticSin(eddy + flake.phase)
+            var center = CGPoint(x: x + 2.0 * causticSin(wave) + 0.65 * curl,
+                                 y: size.height - y - 1.28 * sweep - 0.67 * curl)
+            if !particleWakes.isEmpty {
+                var offset = CGVector.zero
+                for wake in particleWakes {
+                    let dx = (center.x - wake.origin.x) * inverseReachX
+                    let dy = (center.y - wake.origin.y) * inverseReachY
+                    let proximity = 1 - dx * dx - dy * dy
+                    guard proximity > 0 else { continue }
+                    let push = wake.amplitude * proximity * proximity
+                    offset.dx += push * (wake.direction.dx + 0.32 * dx)
+                    offset.dy += push * (0.18 * wake.direction.dy + 0.24 * dy + 0.09 * curl)
+                }
+                // 连续压低叠加的位移，让反复划动也只带起轻微扰动。
+                let displacedX = center.x + maxPush * offset.dx / hypot(maxPush, offset.dx)
+                let displacedY = center.y + maxLift * offset.dy / hypot(maxLift, offset.dy)
+                // 扫到边缘的粒子从边界折回，横光和胶囊仍使用自己的坐标。
+                center.x += min(displacedX, 2 * size.width - displacedX).magnitude
+                    - min(center.x, 2 * size.width - center.x).magnitude
+                center.y += min(displacedY, 2 * size.height - displacedY).magnitude
+                    - min(center.y, 2 * size.height - center.y).magnitude
+            }
+            if index >= starStart {
+                let pulse = 0.85 + 0.15 * causticCos(2 * driftAngle + flake.phase)
+                if (index - starStart).isMultiple(of: 11) {
+                    addCausticStar(to: brightStars, center: center, radius: (1.05 + 0.78 * flake.originY) * pulse)
+                } else {
+                    let pointRadius = (0.15 + 0.19 * flake.originY) * pulse
+                    fineStars.addEllipse(in: CGRect(x: center.x - pointRadius, y: center.y - pointRadius,
+                                                    width: pointRadius * 2, height: pointRadius * 2))
+                }
+                continue
+            }
+            if index >= count || flake.radius < 0.7 {
+                let path: CGMutablePath
+                let grainRadius: CGFloat
+                if index >= goldStart {
+                    path = goldGrains
+                    grainRadius = min(0.62, max(0.44, flake.radius))
+                } else if index >= count {
+                    path = violetGrains
+                    grainRadius = min(0.78, max(0.58, flake.radius * 1.18))
+                } else {
+                    path = grains
+                    grainRadius = flake.radius
+                }
+                path.addEllipse(in: CGRect(x: center.x - grainRadius, y: center.y - grainRadius,
+                                           width: grainRadius * 2, height: grainRadius * 2))
+            } else {
+                let rotation = flake.phase + 0.29 * sweep
+                for axis in 0..<3 {
+                    let angle = rotation + Double(axis) * .pi / 3
+                    let dx = flake.radius * causticCos(angle)
+                    let dy = flake.radius * causticSin(angle)
+                    crystals.move(to: CGPoint(x: center.x - dx, y: center.y - dy))
+                    crystals.addLine(to: CGPoint(x: center.x + dx, y: center.y + dy))
+                }
+            }
+        }
+
+        let exclusion = starMask(for: foreground)
+        let colors = dark ? causticParticleColors.dark : causticParticleColors.light
+        cg.saveGState()
+        cg.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        cg.clip()
+        cg.beginTransparencyLayer(auxiliaryInfo: nil)
+        cg.addPath(fineStars)
+        cg.setFillColor(colors.fineStar)
+        cg.fillPath()
+        cg.addPath(grains)
+        cg.setFillColor(colors.grain)
+        cg.fillPath()
+        cg.addPath(crystals)
+        cg.setStrokeColor(colors.crystal)
+        cg.setLineCap(.round)
+        cg.setLineWidth(0.34)
+        cg.strokePath()
+        cg.addPath(goldGrains)
+        cg.setFillColor(colors.gold)
+        cg.fillPath()
+        cg.addPath(violetGrains)
+        cg.setFillColor(colors.violet)
+        cg.fillPath()
+        cg.addPath(brightStars)
+        cg.setFillColor(colors.brightStar)
+        cg.fillPath()
+        drawLiquidSilks(in: cg, size: size, dark: dark, lineWidth: 0.44, intensity: 0.82)
+        drawCausticGlints(in: cg, size: size, elapsed: elapsed, dark: dark)
+        if let exclusion {
+            exclusion.draw(in: CGRect(origin: .zero, size: size), from: .zero, operation: .destinationOut, fraction: 1)
+        }
+        cg.endTransparencyLayer()
+        cg.restoreGState()
+    }
+
+    private static func makeClearCausticsBitmap(size: NSSize, dark: Bool, time t: Double,
+                                                foreground: NSImage?, scale: CGFloat) -> NSBitmapImageRep? {
+        let w = max(1, Int(ceil(size.width * scale)))
+        let h = max(1, Int(ceil(size.height * scale)))
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32
+        ),
+              let bytes = bitmap.bitmapData else { return nil }
+        bytes.initialize(repeating: 0, count: w * h * 4)
+        bitmap.size = size
+        writeClearCausticsPixels(into: bytes, size: size, dark: dark, time: t, foreground: foreground, scale: scale)
+        return bitmap
+    }
+
+    private static func writeClearCausticsPixels(into bytes: UnsafeMutablePointer<UInt8>, size: NSSize,
+                                                 dark: Bool, time t: Double, foreground: NSImage?, scale: CGFloat) {
+        let layout = causticLayout(size: size, scale: scale, dark: dark, foreground: foreground)
+        let w = layout.width
+        let invScale = layout.scale > 0 ? 1.0 / layout.scale : 0.5
+
+        let colWave2 = (0..<w).map { px -> Double in
+            let x = (Double(px) + 0.5) * invScale
+            return causticCrossPhase(x: x, time: t)
+        }
+        let colWave3 = (0..<w).map { px -> Double in
+            let x = (Double(px) + 0.5) * invScale
+            return causticSecondaryPhase(x: x, time: t)
+        }
+        // 横条配色铺满胶囊，水纹和边缘只增加局部的颜色厚度。
+        let baseAlpha = dark ? 0.39 : 0.36
+        let rippleOpacity = dark ? 0.22 : 0.25
+
+        for row in layout.rows {
+            let py = row.py
+            let y = (Double(py) + 0.5) * invScale
+            let rowY1 = causticRowPhase(y: y, time: t)
+            let rowY2 = y * 0.205
+            let rowY3 = y * 0.55 * 0.072
+            var k = row.offset
+            let dstRow = py * w
+
+            for px in row.xStart...row.xEnd {
+                let column = layout.columns[px]
+                let p1 = column.phase + rowY1
+                let p2 = colWave2[px] - rowY2
+                let p3 = colWave3[px] + rowY3
+                let r1 = max(0.0, 1.0 - abs(causticSin(p1 + 0.52 * causticCos(p2))))
+                let r3 = max(0.0, 1.0 - abs(causticCos(p3 - 0.45 * causticSin(p1))))
+                let rippleSquared = r3 * r3
+                var ripple = rippleSquared * rippleSquared * 0.86
+                // r2 最大为 1。交汇纹的上限低于已有细纹时，可以跳过第二道采样。
+                let crossingLimitSquared = r1 * r1
+                if crossingLimitSquared * crossingLimitSquared > ripple {
+                    let r2 = max(0.0, 1.0 - abs(causticSin(p2 + 0.52 * causticSin(p3))))
+                    let crossing = r1 * r2
+                    let crossingSquared = crossing * crossing
+                    ripple = max(crossingSquared * crossingSquared, ripple)
+                }
+                let water = ripple * rippleOpacity * layout.glyphAttenuation[k]
+                let rim = layout.rim[k]
+                let alpha = (baseAlpha + (1 - baseAlpha) * max(water, rim)) * layout.cov[k]
+                k += 1
+
+                let index = (dstRow + px) * 4
+                let alphaByte = alpha * 255.0
+                bytes[index] = UInt8((column.red * alphaByte).rounded())
+                bytes[index + 1] = UInt8((column.green * alphaByte).rounded())
+                bytes[index + 2] = UInt8((column.blue * alphaByte).rounded())
+                bytes[index + 3] = UInt8(alphaByte.rounded())
+            }
+        }
+    }
+
+    /// 流彩的水纹、细雪和星点共用流场。
+    private static func drawGlow(size: NSSize, appearance: NSAppearance?, elapsed: Double?, foreground: NSImage?,
+                                 particleWakes: [ParticleWake], destination: (pixels: UnsafeMutablePointer<UInt8>, scale: CGFloat)? = nil) {
+        guard let elapsed, elapsed.isFinite, let cg = NSGraphicsContext.current?.cgContext else { return }
+        let dark = (appearance ?? NSAppearance.currentDrawing()).bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        // 水纹和雪粒都使用有界相位，以免长时间运行后查表索引溢出。
+        let time = (elapsed * 0.92).truncatingRemainder(dividingBy: 6283.185307179586)
+        if let destination {
+            writeClearCausticsPixels(into: destination.pixels, size: size, dark: dark, time: time,
+                                     foreground: foreground, scale: destination.scale)
+        } else {
+            let probe = cg.convertToDeviceSpace(CGRect(x: 0, y: 0, width: 1, height: 1))
+            let scale = max(1.0, min(4.0, abs(probe.width)))
+            guard let bitmap = makeClearCausticsBitmap(size: size, dark: dark, time: time,
+                                                       foreground: foreground, scale: scale),
+                  let cgImage = bitmap.cgImage else { return }
+            cg.saveGState()
+            cg.interpolationQuality = .none
+            cg.draw(cgImage, in: CGRect(origin: .zero, size: size))
+            cg.restoreGState()
+        }
+        drawCausticDetails(in: cg, size: size, elapsed: elapsed, time: time, dark: dark,
+                           foreground: foreground, particleWakes: particleWakes)
     }
 
     // MARK: - 各行内容

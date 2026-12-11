@@ -94,6 +94,7 @@ jobs:
                           candidates.append((image_version, image.name))
               return max(candidates, default=((), None))[1]
           previews = [
+              (latest_image('menubar-flow'), '流彩背景单行渲染预览'),
               (latest_image('menubar-stars'), '星点背景单行渲染预览'),
               (latest_image('menubar-stars-compact'), '星点背景双行渲染预览'),
           ]
@@ -104,7 +105,7 @@ jobs:
           available_previews = [(file, label) for file, label in previews if file]
           available_screenshots = [(file, label) for file, label in screenshots if file]
           if available_previews:
-              notes += '### 星点背景预览\n\n以下为受控底色上的生产渲染预览，不是原生菜单栏截图；实际玻璃透色随桌面背景变化。\n\n'
+              notes += '### 菜单栏背景预览\n\n以下预览由应用在受控底色上渲染，实际玻璃透色随桌面背景变化。\n\n'
               notes += ''.join('![' + label + '](' + base + file + ')\n\n' for file, label in available_previews)
           if available_screenshots:
               notes += '### 界面截图\n\n以下沿用仓库中最新的对应界面截图，图片文件名保留拍摄版本；读数与玻璃透色随环境变化。\n\n'

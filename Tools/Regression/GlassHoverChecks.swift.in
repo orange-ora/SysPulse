@@ -111,5 +111,26 @@ extension StatusItemGlassView {
                "hover: disabling removes transient pointer animations")
         verify(hitTest(NSPoint(x: bounds.midX, y: bounds.midY)) == nil,
                "hover: reflection layers do not consume status button clicks")
+
+        setHoverEnabled(true)
+        setParticleMotionEnabled(true)
+        let left = CGPoint(x: laidOutFrame.minX + laidOutFrame.width * 0.25, y: laidOutFrame.midY)
+        let right = CGPoint(x: laidOutFrame.minX + laidOutFrame.width * 0.75, y: laidOutFrame.midY)
+        recordParticlePointer(at: left, time: 2.0)
+        recordParticlePointer(at: left, time: 2.02)
+        verify(particleWakes(at: 2.03).isEmpty, "particles: stationary pointer triggers no wake")
+        recordParticlePointer(at: right, time: 2.04)
+        let outbound = particleWakes(at: 2.14).first
+        let rebound = particleWakes(at: 2.34).first
+        verify(outbound?.direction.dx == -1 && (2..<8).contains(outbound?.amplitude ?? 0) &&
+               (rebound?.amplitude ?? 0) < 0 && (rebound?.amplitude.magnitude ?? 0) < 2,
+               "particles: rightward sweep nudges left before a subtle rebound")
+        verify(particleWakes(at: 2.55).isEmpty, "particles: wake expires after the rebound")
+        recordParticlePointer(at: left, time: 2.56)
+        verify(particleWakes(at: 2.66).first?.direction.dx == 1,
+               "particles: reversing the sweep reverses the direction")
+        setParticleMotionEnabled(false)
+        setHoverEnabled(false)
+        verify(particleWakes(at: 2.67).isEmpty, "particles: disabling motion clears the active wake")
     }
 }

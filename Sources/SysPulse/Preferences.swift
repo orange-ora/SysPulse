@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import Foundation
 
-/// 菜单栏背景互斥：无背景、流光、光晕与通透液态玻璃。
+/// 菜单栏背景互斥：无背景、流彩、柔光与星点。
 enum MenuBarEffect: String, CaseIterable {
     case off
     case glow
@@ -12,8 +12,8 @@ enum MenuBarEffect: String, CaseIterable {
     var title: String {
         switch self {
         case .off: return "无背景"
-        case .glow: return "流光"
-        case .diffuse: return "光晕"
+        case .glow: return "流彩"
+        case .diffuse: return "柔光"
         case .iridescent: return "星点"
         }
     }

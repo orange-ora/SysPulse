@@ -881,8 +881,31 @@ private func verifyNativeBackgroundSwitching(controller: StatusItemController, b
             await settle(0.20)
             let reflection: CAGradientLayer? = reflected(root, "hoverReflection")
             let edge: CAGradientLayer? = reflected(root, "hoverHighlight")
-            check(enabled && !root.trackingAreas.isEmpty && reflection?.opacity == 1 && edge?.opacity == 1,
-                  "\(mode.rawValue) preserves its original active native hover reflection path")
+            let hasReflection = mode == .diffuse
+            check(enabled && !root.trackingAreas.isEmpty &&
+                  reflection?.opacity == (hasReflection ? 1 : 0) && edge?.opacity == 1,
+                  "\(mode.rawValue) uses its selected hover lighting and retains tracking")
+            if mode == .glow {
+                let colors = edge?.colors as? [CGColor]
+                check(colors?.count == 3 && colors?.dropFirst().allSatisfy { $0 == colors?.first } == true,
+                      "glow hover keeps a uniform outline without a pointer-following highlight")
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let foreground = glyphs.image {
+                    nativeTrackingEvent(root, NSPoint(x: root.bounds.width * 0.76, y: root.bounds.midY))
+                    await settle(0.13)
+                    let clock: Timer? = reflected(controller, "effectTimer")
+                    let elapsed: Double? = reflected(controller, "effectElapsed")
+                    let idleFrame = MenuBarImage.background(size: foreground.size, appearance: button.effectiveAppearance,
+                        effect: .glow, elapsed: elapsed, foreground: foreground,
+                        backingScale: button.window?.backingScaleFactor ?? 2, rasterize: true)
+                    check(elapsed != nil && idleFrame?.tiffRepresentation != background.image?.tiffRepresentation &&
+                          clock?.timeInterval == 1.0 / 30 && submittedFrameMatchesImage() &&
+                          glyphs.image === foreground && CATransform3DIsIdentity(content.layer!.transform),
+                          "glow: sweep submits a displaced particle frame at 30fps while glyphs stay level")
+                    await settle(0.48)
+                    let restingClock: Timer? = reflected(controller, "effectTimer")
+                    check(restingClock?.timeInterval == 1.0 / 16, "glow: stationary pointer settles to the ambient frame rate")
+                }
+            }
             if mode == .diffuse {
                 check(legacyPixels != nil && background.image?.tiffRepresentation != legacyPixels,
                       "diffuse replaces the glow background pixels on the reused root")

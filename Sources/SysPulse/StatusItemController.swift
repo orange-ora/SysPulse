@@ -70,10 +70,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var measuredDensityIndex: Int?
     /// 各档位实测过的最大图片宽度，用来判断"升档是否放得下"
     private var densityWidths: [CGFloat] = [0, 0, 0]
-    /// 水纹需要更平滑的位移，其他背景使用原来的刷新间隔。
+    /// 流彩平时以 16fps 漂移，扫动激起粒子时短暂提高帧率。
     private var effectFrameInterval: TimeInterval {
-        preferences.menuBarEffect == .iridescent && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? 1.0 / 16 : 1.0 / 10
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return 1.0 / 10
+        }
+        switch preferences.menuBarEffect {
+        case .glow: return statusGlassView?.hasParticleWake == true ? 1.0 / 30 : 1.0 / 16
+        case .iridescent: return 1.0 / 16
+        case .diffuse, .off: return 1.0 / 10
+        }
     }
     // 共用实际经过秒数，各效果在自己的绘制函数里换算周期。
     /// 所有背景效果共用的轻量定时器。
@@ -308,6 +314,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             // 背景与面板开合并行更新；复用文字缓存且不触发排版档位决策。
             autoreleasepool {
                 self.updateStatusItem(with: self.monitor.snapshot, allowLayoutChange: false)
+            }
+            if self.preferences.menuBarEffect == .glow, self.effectTimer?.isValid == true {
+                self.startEffectTimer()
             }
         }
         timer.tolerance = interval * 0.1
@@ -910,13 +919,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             statusGlassView = glass
         }
         if glass.frame != button.bounds { glass.frame = button.bounds }
-        let backgroundTime = usesGlass && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : effectElapsed
+        let reduceMotionFrozen = (usesGlass || preferences.menuBarEffect == .glow)
+            && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let backgroundTime = reduceMotionFrozen ? 0 : effectElapsed
+        glass.setParticleMotionEnabled(preferences.menuBarEffect == .glow && !reduceMotionFrozen && effectSuspendReasons.isEmpty)
         let background = MenuBarImage.background(size: image.size, appearance: button.effectiveAppearance,
                                                 effect: preferences.menuBarEffect, elapsed: backgroundTime,
                                                 foreground: image,
                                                 backingScale: button.window?.backingScaleFactor ?? 2,
-                                                rasterize: true)
+                                                rasterize: true, particleWakes: glass.particleWakes())
         glass.setImage(image, background: background)
+        glass.setHoverShineEnabled(preferences.menuBarEffect != .glow)
         glass.setHoverEnabled(effectSuspendReasons.isEmpty)
         glass.updatePointerProximity()
     }
@@ -1253,6 +1266,7 @@ private final class StatusItemGlassView: NSView {
     private var laidOutFrame = NSRect.zero
     private var hoverTrackingArea: NSTrackingArea?
     private var hoverEnabled = false
+    private var hoverShineEnabled = true
     private var isHovered = false
     private var position = CGPoint.zero
     private let pointerReach: CGFloat = 10
@@ -1262,6 +1276,16 @@ private final class StatusItemGlassView: NSView {
     private var borderStretch: CGFloat = 0
     private var restingBorder: CGPath?
     private var accessibilityObserver: NSObjectProtocol?
+    private struct ParticleStrike {
+        let point: CGPoint
+        let direction: CGVector
+        let strength: CGFloat
+        let time: TimeInterval
+    }
+    private static let particleWakeDuration: TimeInterval = 0.46
+    private var particleMotionEnabled = false
+    private var particlePointer: (point: CGPoint, time: TimeInterval)?
+    private var particleStrikes: [ParticleStrike] = []
 
     override convenience init(frame frameRect: NSRect) {
         self.init(frame: frameRect, usesGlass: true)
@@ -1319,10 +1343,6 @@ private final class StatusItemGlassView: NSView {
 
         // 反光位于字形下方，边缘亮线独立描画；不使用悬浮阴影或放大。
         hoverReflection.type = .radial
-        let reflectionColor = usesGlass ? NSColor(calibratedRed: 0.79, green: 0.92, blue: 1, alpha: 1) : .white
-        hoverReflection.colors = [reflectionColor.withAlphaComponent(usesGlass ? 0.10 : 0.12).cgColor,
-                                  reflectionColor.withAlphaComponent(usesGlass ? 0.025 : 0.035).cgColor,
-                                  NSColor.clear.cgColor]
         hoverReflection.locations = [0, 0.45, 1]
         hoverReflection.opacity = 0
         reflectionMask.fillColor = NSColor.white.cgColor
@@ -1331,9 +1351,7 @@ private final class StatusItemGlassView: NSView {
             contentView.layer?.insertSublayer(hoverReflection, below: textLayer)
         }
         hoverHighlight.type = .radial
-        hoverHighlight.colors = [reflectionColor.withAlphaComponent(usesGlass ? 0.65 : 0.80).cgColor,
-                                 reflectionColor.withAlphaComponent(0.08).cgColor,
-                                 NSColor.clear.cgColor]
+        updateHoverColors()
         hoverHighlight.locations = [0, 0.45, 1]
         hoverHighlight.opacity = 0
         highlightMask.fillColor = NSColor.clear.cgColor
@@ -1392,6 +1410,30 @@ private final class StatusItemGlassView: NSView {
         if backgroundImageView.image !== background { backgroundImageView.image = background }
     }
 
+    private func updateHoverColors() {
+        let tint = usesGlass ? NSColor(calibratedRed: 0.79, green: 0.92, blue: 1, alpha: 1) : .white
+        hoverReflection.colors = [tint.withAlphaComponent(usesGlass ? 0.10 : 0.12).cgColor,
+                                  tint.withAlphaComponent(usesGlass ? 0.025 : 0.035).cgColor,
+                                  NSColor.clear.cgColor]
+        let outline = NSColor(calibratedRed: 0.35, green: 0.66, blue: 0.75, alpha: 0.18).cgColor
+        hoverHighlight.colors = hoverShineEnabled
+            ? [tint.withAlphaComponent(usesGlass ? 0.65 : 0.80).cgColor,
+               tint.withAlphaComponent(0.08).cgColor, NSColor.clear.cgColor]
+            : [outline, outline, outline]
+    }
+
+    func setHoverShineEnabled(_ enabled: Bool) {
+        guard hoverShineEnabled != enabled else { return }
+        hoverShineEnabled = enabled
+        hoverReflection.removeAllAnimations()
+        hoverHighlight.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        updateHoverColors()
+        CATransaction.commit()
+        refreshHover(animated: false, duration: 0)
+    }
+
     func setHoverEnabled(_ enabled: Bool) {
         guard hoverEnabled != enabled else { return }
         hoverEnabled = enabled
@@ -1421,12 +1463,72 @@ private final class StatusItemGlassView: NSView {
     override func mouseMoved(with event: NSEvent) { samplePointer(event) }
     override func mouseExited(with event: NSEvent) {
         guard hoverEnabled else { return }
-        setHovered(false, point: convert(event.locationInWindow, from: nil), animated: true)
+        let point = convert(event.locationInWindow, from: nil)
+        recordParticlePointer(at: point, time: CACurrentMediaTime())
+        particlePointer = nil
+        setHovered(false, point: point, animated: true)
     }
 
     private func samplePointer(_ event: NSEvent) {
         guard hoverEnabled else { return }
-        updatePointer(at: convert(event.locationInWindow, from: nil), animated: true)
+        let point = convert(event.locationInWindow, from: nil)
+        recordParticlePointer(at: point, time: CACurrentMediaTime())
+        updatePointer(at: point, animated: true)
+    }
+
+    func setParticleMotionEnabled(_ enabled: Bool) {
+        guard enabled != particleMotionEnabled else { return }
+        particleMotionEnabled = enabled
+        resetParticleMotion()
+    }
+
+    var hasParticleWake: Bool {
+        guard particleMotionEnabled, let last = particleStrikes.last else { return false }
+        return CACurrentMediaTime() - last.time < Self.particleWakeDuration
+    }
+
+    func particleWakes(at time: TimeInterval = CACurrentMediaTime()) -> [MenuBarImage.ParticleWake] {
+        guard particleMotionEnabled, !particleStrikes.isEmpty else { return [] }
+        particleStrikes.removeAll { time - $0.time >= Self.particleWakeDuration }
+        return particleStrikes.map { strike in
+            let progress = max(0, (time - strike.time) / Self.particleWakeDuration)
+            let remaining = 1 - progress
+            let envelope = sin(.pi * progress) * remaining * remaining
+            let amplitude = strike.strength * 2.4 * sin(2 * .pi * progress) * envelope
+            return MenuBarImage.ParticleWake(origin: strike.point, direction: strike.direction, amplitude: amplitude)
+        }
+    }
+
+    private func recordParticlePointer(at point: CGPoint, time: TimeInterval) {
+        guard particleMotionEnabled, hoverEnabled, laidOutFrame.width > 0 else { return }
+        let nearby = laidOutFrame.insetBy(dx: -5, dy: -5).contains(point)
+        guard let previous = particlePointer else {
+            if nearby { particlePointer = (point, time) }
+            return
+        }
+        let elapsed = time - previous.time
+        let dx = point.x - previous.point.x
+        let dy = point.y - previous.point.y
+        let distance = hypot(dx, dy)
+        if !nearby || elapsed > 0.10 {
+            particlePointer = nearby ? (point, time) : nil
+        }
+        guard distance >= 1.8, nearby || laidOutFrame.contains(previous.point),
+              time - (particleStrikes.last?.time ?? -.infinity) >= 0.065 else { return }
+        let speed = distance / min(max(elapsed, 0.012), 0.10)
+        guard speed >= 22 else { return }
+        particlePointer = nearby ? (point, time) : nil
+        let origin = CGPoint(x: point.x - dx * 0.25 - laidOutFrame.minX,
+                             y: point.y - dy * 0.25 - laidOutFrame.minY)
+        let direction = CGVector(dx: -dx / distance, dy: -dy / distance)
+        let strength = min(7.5, 1 + speed * 0.008)
+        particleStrikes.removeAll { time - $0.time >= Self.particleWakeDuration }
+        particleStrikes.append(ParticleStrike(point: origin, direction: direction, strength: strength, time: time))
+    }
+
+    private func resetParticleMotion() {
+        particlePointer = nil
+        particleStrikes.removeAll(keepingCapacity: true)
     }
 
     private func reconcilePointer(animated: Bool) {
@@ -1538,6 +1640,7 @@ private final class StatusItemGlassView: NSView {
 
     private func resetHover() {
         resetLayoutMotion()
+        resetParticleMotion()
         isHovered = false
         position = .zero
         borderFocus = .zero
@@ -1566,7 +1669,9 @@ private final class StatusItemGlassView: NSView {
                                           y: (center.y * laidOutFrame.height + borderPadding) / highlight.bounds.height)
                 highlightRadius = CGPoint(x: 30 / highlight.bounds.width, y: 16 / highlight.bounds.height)
             }
-            let opacity: CGFloat = active ? 1 : (isBorder && stretches ? 0.85 * borderStretch / maximumBorderStretch : 0)
+            let showsHighlight = isBorder || hoverShineEnabled
+            let stretchOpacity = isBorder && stretches ? 0.85 * borderStretch / maximumBorderStretch : 0
+            let opacity: CGFloat = active && showsHighlight ? 1 : stretchOpacity
             animate(highlight, keyPath: "startPoint", to: NSValue(point: highlightCenter),
                     animated: animates, duration: duration)
             animate(highlight, keyPath: "endPoint",

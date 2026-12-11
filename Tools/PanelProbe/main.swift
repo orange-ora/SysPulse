@@ -173,7 +173,7 @@ func press(_ label: String, in hosting: NSView) {
     case "打开显示与外观设置": point = NSPoint(x: 333, y: 43)
     case "刷新频率，2 秒": point = NSPoint(x: 222, y: 91)
     case "菜单栏排版，双行": point = NSPoint(x: 222, y: 160)
-    case "菜单栏背景，光晕": point = NSPoint(x: 222, y: 231)
+    case "菜单栏背景，柔光": point = NSPoint(x: 222, y: 231)
     case "菜单栏背景，星点": point = NSPoint(x: 304, y: 231)
     case "玻璃通透": point = NSPoint(x: 337, y: 299)
     case "恢复显示默认值": point = NSPoint(x: 180, y: hosting.bounds.height - 29)
@@ -201,7 +201,7 @@ func interactionCheck(_ hosting: NSView, completion: @escaping () -> Void) {
     press("菜单栏显示网速", in: hosting)
     press("打开显示与外观设置", in: hosting)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-        press("菜单栏背景，光晕", in: hosting)
+        press("菜单栏背景，柔光", in: hosting)
         guard preferences.menuBarEffect == .diffuse else { fail("settings diffuse effect choice") }
         press("菜单栏背景，星点", in: hosting)
         guard preferences.menuBarEffect == .iridescent else { fail("settings star effect choice") }
@@ -211,7 +211,7 @@ func interactionCheck(_ hosting: NSView, completion: @escaping () -> Void) {
         guard preferences.menuBarLayout == .compact else { fail("layout segmented choice") }
         press("玻璃通透", in: hosting)
         guard preferences.panelTransparency > 0.90, preferences.panelTransparency <= 1 else { fail("full-range transparency slider binding") }
-        press("菜单栏背景，光晕", in: hosting)
+        press("菜单栏背景，柔光", in: hosting)
         guard preferences.menuBarEffect == .diffuse else { fail("settings nondefault effect before reset") }
         press("恢复显示默认值", in: hosting)
         guard preferences.refreshInterval == 2, preferences.menuBarLayout == .auto,
